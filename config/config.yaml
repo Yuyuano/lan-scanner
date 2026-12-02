@@ -1,0 +1,138 @@
+# LAN Scanner Pro 配置文件
+
+# 扫描配置
+scanner:
+  # 并发线程数
+  max_workers: 100
+  # Ping超时时间（秒）
+  ping_timeout: 1
+  # 端口扫描超时（秒）
+  port_timeout: 0.5
+  # 是否反向解析主机名（关闭可显著加快扫描）
+  resolve_hostnames: true
+  # 主机名解析整体超时（秒），避免 DNS 无响应时长时间阻塞
+  hostname_timeout: 3
+  # 扫描间隔（秒）
+  scan_interval: 300
+  # 是否扫描端口
+  scan_ports: true
+  # 常见端口列表
+  common_ports:
+    - 21    # FTP
+    - 22    # SSH
+    - 23    # Telnet
+    - 25    # SMTP
+    - 53    # DNS
+    - 80    # HTTP
+    - 110   # POP3
+    - 135   # RPC
+    - 139   # NetBIOS
+    - 143   # IMAP
+    - 443   # HTTPS
+    - 445   # SMB
+    - 993   # IMAPS
+    - 995   # POP3S
+    - 1723  # PPTP
+    - 3306  # MySQL
+    - 3389  # RDP
+    - 5432  # PostgreSQL
+    - 5900  # VNC
+    - 8080  # HTTP-Proxy
+    - 8443  # HTTPS-Alt
+    - 8888  # HTTP-Alt
+    - 9090  # Web管理
+    - 10000 # Webmin
+
+# 网络配置
+network:
+  # 自动发现网段
+  auto_discover: true
+  # 扫描的网段列表（留空则自动发现）
+  networks: []
+  # 排除的IP列表
+  exclude_ips:
+    - 127.0.0.1
+  # 是否扫描虚拟网桥
+  scan_bridges: true
+
+# 数据库配置
+database:
+  # 数据库类型：sqlite, mysql, postgresql
+  type: sqlite
+  # SQLite路径
+  sqlite_path: ./data/lan_scanner.db
+  # MySQL配置
+  mysql:
+    host: localhost
+    port: 3306
+    user: root
+    password: ""
+    database: lan_scanner
+  # PostgreSQL配置
+  postgresql:
+    host: localhost
+    port: 5432
+    user: postgres
+    password: ""
+    database: lan_scanner
+
+# 日志配置
+logging:
+  # 日志级别：DEBUG, INFO, WARNING, ERROR
+  level: INFO
+  # 日志文件路径
+  file: ./logs/lan_scanner.log
+  # 日志轮转大小（MB）
+  max_size: 10
+  # 保留日志文件数
+  backup_count: 5
+
+# 告警配置
+alert:
+  # 是否启用告警
+  enabled: false
+  # 设备上线告警
+  device_online: true
+  # 设备下线告警
+  device_offline: true
+  # 新设备发现告警
+  new_device: true
+  # 通知方式：email, webhook, telegram
+  methods:
+    - webhook
+  # Webhook配置
+  webhook:
+    url: ""
+    method: POST
+  # 邮件配置
+  email:
+    smtp_host: ""
+    smtp_port: 587
+    username: ""
+    password: ""
+    from_addr: ""
+    to_addr: ""
+
+# 导出配置
+export:
+  # 默认导出格式：csv, json, html, pdf
+  format: csv
+  # 导出目录
+  directory: ./output
+  # 是否自动导出
+  auto_export: false
+
+# 高级配置
+advanced:
+  # 是否使用ARP扫描
+  use_arp: true
+  # 是否使用SNMP
+  use_snmp: false
+  # SNMP社区字符串
+  snmp_community: public
+  # 是否检测操作系统
+  os_detection: true
+  # 是否进行设备指纹识别
+  fingerprinting: true
+  # MAC厂商数据库路径
+  mac_vendor_db: ./config/mac_vendor.db

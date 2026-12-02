@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ARP扫描器 - 通过ARP协议发现设备
+"""
+
+import ipaddress
+import os
+import subprocess
+from typing import Dict, List, Optional
+
+from ..utils.logger import setup_logger
+from ..utils.network import get_arp_table, parse_network, validate_ipv4
+from .ping_scanner import PingScanner
+
+logger = setup_logger(__name__)
+
+
+class ARPScanner:
+    """ARP扫描器"""
+
+    def __init__(self, max_workers: int = 64, ping_timeout: float = 1.0):
+        """
+        初始化ARP扫描器
+
+        Args:
+            max_workers: 探测存活主机时的并发数
+            ping_timeout: 单次探测超时（秒）
+        """
+        self.arp_cache: Dict[str, str] = {}
+        self.ping_scanner = PingScanner(max_workers=max_workers, timeout=ping_timeout)
+
+    def get_arp_table(self) -> List[Dict[str, str]]:
+        """
+        获取ARP缓存表
+
+        Returns:
+            List[Dict]: ARP条目列表
+        """
+        return [
+            {'ip': ip, 'mac': mac}
+            for ip, mac in get_arp_table().items()
+        ]
+
+    def get_arp_table_map(self) -> Dict[str, str]:
+        """
+        获取 ARP 表映射（一次子进程调用）
+
+        Returns:
+            Dict[str, str]: IP -> MAC
+        """
+        return get_arp_table()
+
+    def get_mac_by_ip(self, ip: str) -> Optional[str]:
+        """
+        通过IP获取MAC地址
+
+        Args:
+            ip: 目标IP
+
+        Returns:
+            Optional[str]: MAC地址
+        """
+        try:
+            ip = validate_ipv4(ip)
+        except ValueError as e:
+            logger.debug(str(e))
+            return None
+
+        # 先检查缓存
+        if ip in self.arp_cache:
+            return self.arp_cache[ip]
+
+        mac = get_arp_table().get(ip)
+        if mac:
+            self.arp_cache[ip] = mac
+
+        return mac
+
+    def scan(self, ip_range: str) -> List[Dict[str, str]]:
+        """
+        扫描网段的ARP信息
+
+        Args:
+            ip_range: IP前缀（例如: 192.168.1）或 CIDR
+
+        Returns:
+            List[Dict]: ARP条目列表
+        """
+        net = parse_network(ip_range)
+        logger.info(f"开始ARP扫描: {net}")
+
+        # 先探测存活主机以填充系统 ARP 缓存（并发数受控）
+        hosts = [str(ip) for ip in net.hosts()]
+        self.ping_scanner.scan_hosts(hosts)
+
+        # 获取ARP表并按网段过滤（旧实现用 startswith 过滤，
+        # 会把 192.168.10.x 误判为 192.168.1.x）
+        arp_entries = self.get_arp_table()
+        filtered_entries = [
+            entry for entry in arp_entries
+            if ipaddress.IPv4Address(entry['ip']) in net
+        ]
+
+        logger.info(f"ARP扫描完成: 发现 {len(filtered_entries)} 个条目")
+        return filtered_entries
+
+    def refresh_cache(self) -> None:
+        """
+        刷新ARP缓存
+
+        仅清理进程内缓存，并尝试以当前权限刷新系统 ARP 表；
+        不再调用 ``sudo``，避免扫描工具隐式触发提权。
+        """
+        self.arp_cache.clear()
+
+        if os.name == 'nt':
+            cmd = ['netsh', 'interface', 'ip', 'delete', 'arpcache']
+        else:
+            cmd = ['ip', 'neigh', 'flush', 'all']
+
+        try:
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                logger.info("系统ARP缓存已刷新")
+            else:
+                logger.debug("无权限刷新系统ARP缓存，仅清理进程内缓存")
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.debug(f"刷新ARP缓存失败（忽略）: {e}")
+
+    def get_arp_stats(self) -> Dict[str, int]:
+        """
+        获取ARP统计信息
+
+        Returns:
+            Dict: 统计信息
+        """
+        arp_entries = self.get_arp_table()
+
+        return {
+            'total': len(arp_entries),
+            'unique_macs': len({entry['mac'] for entry in arp_entries}),
+        }

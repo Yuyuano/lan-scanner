@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+网络扫描器 - 整合所有扫描功能
+
+扫描流程（重构后）：
+
+1. Ping 扫描存活主机（批量并发）；
+2. **一次**读取系统 ARP 表，建立 IP→MAC 映射（不再逐台执行 arp 命令）；
+3. 将所有 (IP, 端口) 任务放入同一个线程池批量扫描（不再每台主机新建线程池）；
+4. 批量反向解析主机名（带整体超时）；
+5. 统一做厂商/设备类型分析（OUI 查询带缓存）。
+"""
+
+import re
+import socket
+import unicodedata
+from typing import Dict, List, Optional, Sequence
+
+from ..analyzer import DeviceAnalyzer, MacAnalyzer
+from ..utils.logger import setup_logger
+from ..utils.mac import normalize_mac
+from ..utils.network import (
+    MAX_HOSTS_PER_NETWORK,
+    expand_hosts,
+    get_gateway,
+    get_local_ip,
+    get_mac_address,
+    get_networks,
+    parse_network,
+    resolve_hostnames,
+    shrink_network,
+    validate_ipv4,
+)
+from .arp_scanner import ARPScanner
+from .ping_scanner import PingScanner
+from .port_scanner import PortScanner
+
+logger = setup_logger(__name__)
+
+# 终端输出前清除控制字符，避免主机名中的 ANSI 转义序列干扰终端（CWE-117）
+_CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+
+class NetworkScanner:
+    """网络扫描器主类"""
+
+    def __init__(
+        self,
+        max_workers: int = 100,
+        timeout: float = 1.0,
+        scan_ports: bool = True,
+        config_path: Optional[str] = None,
+        ports: Optional[Sequence[int]] = None,
+        resolve_hostnames: bool = True,
+        hostname_timeout: float = 3.0,
+        port_timeout: float = 0.5,
+    ):
+        """
+        初始化扫描器
+
+        Args:
+            max_workers: 并发线程数
+            timeout: Ping超时时间
+            scan_ports: 是否扫描端口
+            config_path: 配置文件路径（保留参数，当前由调用方加载）
+            ports: 自定义端口列表，默认使用常见端口
+            resolve_hostnames: 是否反向解析主机名
+            hostname_timeout: 主机名解析整体超时（秒）
+            port_timeout: 端口连接超时（秒）
+        """
+        self.max_workers = max(1, min(int(max_workers), 1024))
+        self.timeout = max(0.1, float(timeout))
+        self.scan_ports = scan_ports
+        self.ports = list(ports) if ports else None
+        self.resolve_hostnames_enabled = resolve_hostnames
+        self.hostname_timeout = max(0.0, float(hostname_timeout))
+
+        # 初始化组件
+        self.ping_scanner = PingScanner(self.max_workers, self.timeout)
+        self.port_scanner = PortScanner(max_workers=min(self.max_workers, 256), timeout=port_timeout)
+        self.arp_scanner = ARPScanner(max_workers=self.max_workers, ping_timeout=self.timeout)
+        self.mac_analyzer = MacAnalyzer()
+        self.device_analyzer = DeviceAnalyzer()
+
+        # 获取本机信息
+        self.local_ip = self._get_local_ip()
+        self.gateway = self._get_gateway()
+        self.hostname = socket.gethostname()
+
+        logger.info("扫描器初始化完成: 本机IP=%s, 网关=%s", self.local_ip, self.gateway)
+
+    # ==================== 本机信息 ====================
+
+    def _get_local_ip(self) -> str:
+        """获取本机IP"""
+        return get_local_ip()
+
+    def _get_gateway(self) -> str:
+        """获取默认网关"""
+        return get_gateway()
+
+    def get_networks(self, refresh: bool = False) -> List[str]:
+        """
+        获取本地所有网段
+
+        Args:
+            refresh: 是否强制刷新缓存
+
+        Returns:
+            List[str]: 网段列表
+        """
+        return get_networks(refresh=refresh)
+
+    # ==================== 单主机操作 ====================
+
+    def get_mac_address(self, ip: str) -> Optional[str]:
+        """
+        获取MAC地址
+
+        注意：单台查询同样只读取一次 ARP 表；批量扫描请使用 scan_network，
+        它会复用同一份表，避免重复调用系统命令。
+
+        Args:
+            ip: IP地址
+
+        Returns:
+            Optional[str]: MAC地址
+        """
+        return get_mac_address(ip)
+
+    def get_hostname(self, ip: str) -> str:
+        """
+        获取主机名
+
+        Args:
+            ip: IP地址
+
+        Returns:
+            str: 主机名
+        """
+        if not self.resolve_hostnames_enabled:
+            return "未知"
+        names = resolve_hostnames([ip], timeout=self.hostname_timeout, workers=1)
+        return names.get(ip, "未知")
+
+    def scan_single_host(self, ip: str) -> Optional[Dict]:
+        """
+        扫描单个主机
+
+        Args:
+            ip: IP地址
+
+        Returns:
+            Optional[Dict]: 设备信息；主机不可达时返回 None
+        """
+        try:
+            ip = validate_ipv4(ip)
+        except ValueError as e:
+            logger.debug(str(e))
+            return None
+
+        # Ping检测
+        if not self.ping_scanner.ping(ip):
+            return None
+
+        mac = self.get_mac_address(ip)
+        ports_map = {ip: self.port_scanner.scan(ip, self.ports)} if self.scan_ports else {}
+        hostnames = {ip: self.get_hostname(ip)}
+        return self._build_device(ip, mac, ports_map, hostnames)
+
+    # ==================== 网段扫描 ====================
+
+    def scan_network(
+        self,
+        network: str,
+        shrink_large: bool = False,
+        force: bool = False,
+        on_progress: Optional[callable] = None,
+    ) -> List[Dict]:
+        """
+        扫描单个网段
+
+        Args:
+            network: 网段（192.168.1.0/24、192.168.1 或 192.168.1.10）
+            shrink_large: 网段过大时是否自动缩小为 /24（交互式扫描使用）
+            force: 强制扫描大网段（如 /16）；为 True 时忽略 shrink_large
+            on_progress: 可选阶段进度回调 on_progress(phase, done, total)。
+                phase 取值：ping / arp / ports / hostname / analyze
+
+        Returns:
+            List[Dict]: 设备列表
+
+        Raises:
+            ValueError: 网段表达式非法，或网段超过强制扫描上限（MAX_FORCE_HOSTS）
+        """
+        if force:
+            net = parse_network(network, allow_large=True)
+            logger.warning("强制扫描大网段: %s", net)
+        else:
+            try:
+                net = parse_network(network)
+            except ValueError:
+                if not shrink_large:
+                    raise
+                net = shrink_network(network, 24)
+                if net is None:
+                    raise
+                logger.warning("网段 %s 过大，已缩小为 %s", network, net)
+
+        hosts = expand_hosts(net)
+
+        logger.info("开始扫描网段: %s（%d 个地址）", net, len(hosts))
+
+        # 阶段1: 批量存活检测（大网段自动提升并发到上限）
+        ping_workers = None
+        if len(hosts) > MAX_HOSTS_PER_NETWORK:
+            ping_workers = min(1024, max(self.max_workers, 512))
+            logger.info("大网段扫描，Ping 并发线程数提升为 %d", ping_workers)
+        if on_progress:
+            on_progress('ping', 0, len(hosts))
+        alive = self.ping_scanner.scan_hosts(
+            hosts, max_workers=ping_workers,
+            progress=(lambda done, total: on_progress('ping', done, total))
+            if on_progress else None,
+        )
+        if not alive:
+            logger.info("网段 %s 未发现存活主机", net)
+            return []
+
+        # 阶段2: 一次性读取 ARP 表
+        if on_progress:
+            on_progress('arp', 0, 0)
+        arp_table = self.arp_scanner.get_arp_table_map()
+
+        # 阶段3: 批量端口扫描（单一共享线程池）
+        ports_map: Dict[str, List[int]] = {}
+        if self.scan_ports:
+            # 任务总数由 scan_many 的第一个进度回调给出，这里只发阶段切换事件
+            if on_progress:
+                on_progress('ports', 0, 0)
+            ports_map = self.port_scanner.scan_many(
+                alive, ports=self.ports, max_workers=self.port_scanner.max_workers,
+                progress=(lambda done, total: on_progress('ports', done, total))
+                if on_progress else None,
+            )
+
+        # 阶段4: 批量主机名解析（带整体超时）
+        hostnames: Dict[str, str] = {}
+        if self.resolve_hostnames_enabled:
+            if on_progress:
+                on_progress('hostname', 0, len(alive))
+            hostnames = resolve_hostnames(alive, timeout=self.hostname_timeout)
+
+        # 阶段5: 统一分析
+        if on_progress:
+            on_progress('analyze', 0, len(alive))
+        devices = [
+            self._build_device(ip, arp_table.get(ip), ports_map, hostnames)
+            for ip in sorted(alive, key=self._ip_sort_key)
+        ]
+
+        logger.info("网段 %s 扫描完成，发现 %d 个设备", net, len(devices))
+        return devices
+
+    def scan_all_networks(
+        self,
+        force_networks: Optional[Sequence[str]] = None,
+    ) -> List[Dict]:
+        """
+        扫描所有网段
+
+        Args:
+            force_networks: 需要强制全扫描的大网段列表（如 /16）；
+                列表内的网段完整扫描，其余大网段仍降级为 /24
+
+        Returns:
+            List[Dict]: 去重后的设备列表
+        """
+        networks = self.get_networks()
+        force_set = set(force_networks or ())
+        all_devices: List[Dict] = []
+
+        for network in networks:
+            try:
+                if network in force_set:
+                    all_devices.extend(self.scan_network(network, force=True))
+                else:
+                    all_devices.extend(self.scan_network(network, shrink_large=True))
+            except ValueError as e:
+                logger.warning("跳过无效网段 %s: %s", network, e)
+
+        # 去重（保留首次出现）
+        seen_ips = set()
+        unique_devices = []
+        for device in all_devices:
+            if device['ip'] not in seen_ips:
+                seen_ips.add(device['ip'])
+                unique_devices.append(device)
+
+        return unique_devices
+
+    # ==================== 内部工具 ====================
+
+    def _build_device(
+        self,
+        ip: str,
+        mac: Optional[str],
+        ports_map: Dict[str, List[int]],
+        hostnames: Dict[str, str],
+    ) -> Dict:
+        """
+        组装单台设备信息
+
+        Args:
+            ip: IP地址
+            mac: MAC地址
+            ports_map: IP -> 开放端口
+            hostnames: IP -> 主机名
+
+        Returns:
+            Dict: 设备信息
+        """
+        vendor = self.mac_analyzer.get_vendor(mac)
+        normalized_mac = normalize_mac(mac)
+        device_type = self.device_analyzer.get_type(vendor, normalized_mac, ip)
+        open_ports = ports_map.get(ip, [])
+        hostname = hostnames.get(ip, "未知")
+
+        return {
+            'ip': ip,
+            'mac': normalized_mac or '未知',
+            'vendor': vendor,
+            'device_type': device_type,
+            'hostname': hostname,
+            'open_ports': open_ports,
+            'port_info': ', '.join(str(p) for p in open_ports) if open_ports else '无',
+        }
+
+    @staticmethod
+    def _ip_sort_key(ip: str) -> tuple:
+        """IP 数值排序键"""
+        return tuple(int(part) for part in ip.split('.'))
+
+    @staticmethod
+    def _safe_text(value: object) -> str:
+        """清除控制字符，防止终端转义序列注入"""
+        return _CONTROL_CHARS_RE.sub('?', str(value))
+
+    @staticmethod
+    def _display_width(text: str) -> int:
+        """计算字符串在终端中的显示宽度（中文按 2 列计）"""
+        return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
+
+    @classmethod
+    def _pad(cls, value: object, width: int) -> str:
+        """按显示宽度左对齐填充，避免中文列错位"""
+        text = cls._safe_text(value)
+        return text + ' ' * max(0, width - cls._display_width(text))
+
+    # ==================== 输出 ====================
+
+    def print_results(self, devices: List[Dict]):
+        """
+        打印扫描结果
+
+        Args:
+            devices: 设备列表
+        """
+        print("\n" + "=" * 100)
+        print(
+            f"{self._pad('序号', 4)} {self._pad('IP地址', 16)} {self._pad('MAC地址', 19)} "
+            f"{self._pad('厂商', 18)} {self._pad('设备类型', 16)} {self._pad('主机名', 22)} 开放端口"
+        )
+        print("-" * 100)
+
+        for idx, device in enumerate(devices, 1):
+            print(
+                f"{self._pad(idx, 4)} "
+                f"{self._pad(device.get('ip', ''), 16)} "
+                f"{self._pad(device.get('mac', ''), 19)} "
+                f"{self._pad(device.get('vendor', ''), 18)} "
+                f"{self._pad(device.get('device_type', ''), 16)} "
+                f"{self._pad(device.get('hostname', ''), 22)} "
+                f"{self._safe_text(device.get('port_info', ''))}"
+            )
+
+        print("=" * 100)
+
+    def export_results(self, devices: List[Dict], filepath: str, format: str = 'csv'):
+        """
+        导出扫描结果
+
+        Args:
+            devices: 设备列表
+            filepath: 文件路径
+            format: 导出格式（csv/json/html/markdown）
+        """
+        from ..utils.export import Exporter
+
+        exporter = Exporter()
+
+        handlers = {
+            'csv': exporter.to_csv,
+            'json': exporter.to_json,
+            'html': exporter.to_html,
+            'markdown': exporter.to_markdown,
+            'md': exporter.to_markdown,
+        }
+
+        handler = handlers.get(format)
+        if not handler:
+            logger.error("不支持的导出格式: %s", format)
+            return None
+
+        result = handler(devices, filepath)
+        if result:
+            logger.info("扫描结果已导出: %s", result)
+        return result

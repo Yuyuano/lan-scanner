@@ -1,0 +1,33 @@
+# LAN Scanner Pro - 依赖清单
+
+# 网络工具
+python-nmap>=0.7.1          # Nmap Python绑定
+scapy>=2.5.0                # 网络包处理
+netifaces>=0.11.0           # 网络接口信息
+psutil>=5.9.0               # 系统监控
+
+# 数据库
+sqlalchemy>=2.0.0           # ORM
+alembic>=1.13.0             # 数据库迁移
+redis>=5.0.0                # Redis缓存
+
+# 数据处理与可视化
+pandas>=2.1.0               # 数据处理
+matplotlib>=3.8.0           # 图表生成
+plotly>=5.18.0              # 交互式图表
+
+# 工具库
+pyyaml>=6.0.0               # YAML解析
+click>=8.1.0                # 命令行工具
+rich>=13.0.0                # 终端美化
+loguru>=0.7.0               # 日志工具
+pydantic>=2.5.0             # 数据验证
+python-dotenv>=1.0.0        # 环境变量
+
+# TUI 界面
+textual>=1.0.0              # 终端图形界面框架（tui.py / 打包产物）
+
+# 测试
+pytest>=7.4.0               # 测试框架
+pytest-asyncio>=0.23.0      # 异步测试
+pytest-cov>=4.1.0           # 覆盖率

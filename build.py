@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LAN Scanner Pro — 一键打包脚本
+用法: python build.py
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _force_utf8_console() -> None:
+    """让 Windows 中文控制台（GBK）也能输出 emoji 与中文提示"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
+
+
+_force_utf8_console()
+
+ROOT = Path(__file__).parent.absolute()
+DIST = ROOT / "dist" / "lan-scanner"
+
+# ============================================================
+#  PyInstaller 参数
+# ============================================================
+PYINSTALLER_ARGS = [
+    # 入口脚本（TUI 界面）
+    str(ROOT / "tui.py"),
+
+    # 输出模式
+    "--onedir",
+    "--name", "lan-scanner",
+    "--distpath", str(ROOT / "dist"),
+    "--workpath", str(ROOT / "build"),
+    "--specpath", str(ROOT),
+
+    # 模块搜索路径
+    "--paths", str(ROOT),
+
+    # 数据文件
+    "--add-data", f"{ROOT / 'config' / 'config.yaml'}{';' if sys.platform == 'win32' else ':'}{'config'}",  # noqa: E501
+
+    # 控制台窗口
+    "--console",
+
+    # TUI 框架完整收集（Textual 含 CSS 等资源，钩子可能覆盖不全）
+    "--collect-all", "textual",
+
+    # 隐藏导入（PyInstaller 可能漏掉的模块）
+    "--hidden-import", "yaml",
+    "--hidden-import", "sqlalchemy",
+    "--hidden-import", "sqlalchemy.ext.declarative",
+    "--hidden-import", "src.scanner",
+    "--hidden-import", "src.scanner.ping_scanner",
+    "--hidden-import", "src.scanner.port_scanner",
+    "--hidden-import", "src.scanner.arp_scanner",
+    "--hidden-import", "src.scanner.network_scanner",
+    "--hidden-import", "src.analyzer",
+    "--hidden-import", "src.analyzer.mac_analyzer",
+    "--hidden-import", "src.analyzer.vendor_db",
+    "--hidden-import", "src.analyzer.oui_corrections",
+    "--hidden-import", "src.analyzer.device_analyzer",
+    "--hidden-import", "src.analyzer.os_detector",
+    "--hidden-import", "src.utils",
+    "--hidden-import", "src.utils.logger",
+    "--hidden-import", "src.utils.mac",
+    "--hidden-import", "src.utils.config",
+    "--hidden-import", "src.utils.export",
+    "--hidden-import", "src.utils.network",
+    "--hidden-import", "src.database",
+    "--hidden-import", "src.database.db_manager",
+    "--hidden-import", "src.database.models",
+    "--hidden-import", "src.tui",
+    "--hidden-import", "src.tui.app",
+    "--hidden-import", "src.tui.worker",
+    "--hidden-import", "src.tui.log_bridge",
+
+    # 排除的模块（减小体积）
+    "--exclude-module", "matplotlib",
+    "--exclude-module", "pandas",
+    "--exclude-module", "plotly",
+    "--exclude-module", "scapy",
+    "--exclude-module", "redis",
+    "--exclude-module", "alembic",
+
+    # 优化
+    "--noconfirm",
+    "--clean",
+]
+
+
+def check_pyinstaller():
+    """检查 PyInstaller 是否已安装"""
+    try:
+        import PyInstaller  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def main():
+    print("=" * 60)
+    print("  LAN Scanner Pro — 打包工具")
+    print("=" * 60)
+
+    # 检查 PyInstaller
+    if not check_pyinstaller():
+        print("\n⚠️  PyInstaller 未安装，正在安装...")
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "pyinstaller"]
+        )
+        print("✅ PyInstaller 安装完成\n")
+
+    # 打包
+    print(f"📦 开始打包...\n")
+    try:
+        subprocess.check_call(
+            [sys.executable, "-m", "PyInstaller"] + PYINSTALLER_ARGS,
+            cwd=str(ROOT),
+        )
+    except subprocess.CalledProcessError as e:
+        print(f"\n❌ 打包失败 (exit code {e.returncode})")
+        sys.exit(1)
+
+    # 检查输出
+    exe = DIST / "lan-scanner.exe"
+    if exe.exists():
+        print("\n" + "=" * 60)
+        print(f"  ✅ 打包成功！")
+        print(f"  📁 输出目录: {DIST}")
+        print(f"  ⚡ 可执行文件: {exe}")
+        print("=" * 60)
+    else:
+        print(f"\n❌ 未找到输出文件: {exe}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

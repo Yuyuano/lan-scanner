@@ -1,0 +1,102 @@
+# 架构说明
+
+本文描述 LAN Scanner Pro 当前的实际结构（以 `AGENTS.md` 为权威约定）。
+
+## 1. 入口
+
+| 入口 | 用途 |
+|------|------|
+| `tui.py` | 主入口：Textual 全屏 TUI，同时也是 PyInstaller 打包入口 |
+| `src/main.py` | 脚本 / 自动化入口：argparse 命令行，无交互提示 |
+| `run.py` | 旧版交互式提示入口，保留作为源码运行兜底 |
+
+三个入口共享 `src/` 下的扫描、分析、导出与配置模块，不做逻辑复制。
+
+## 2. 模块划分
+
+```
+src/
+├── main.py                 # CLI 参数解析、流程编排、结果输出
+├── tui/
+│   ├── app.py              # Textual App：布局、弹窗、快捷键、结果表、导出
+│   ├── worker.py           # 后台线程编排：环境信息、扫描、阶段文案
+│   └── log_bridge.py       # logging → RichLog 桥接 + 控制台日志隔离
+├── scanner/
+│   ├── network_scanner.py  # 五阶段扫描编排（ping → ARP → 端口 → 主机名 → 分析）
+│   ├── ping_scanner.py     # 原生 ICMP（Windows iphlpapi），失败回退 ping 子进程
+│   ├── port_scanner.py     # TCP connect_ex；scan_many 使用单一共享线程池
+│   └── arp_scanner.py      # 整表读取 ARP + 子网过滤
+├── analyzer/
+│   ├── mac_analyzer.py     # MAC → 厂商：规范化 → 虚拟/随机判断 → OUI 索引
+│   ├── vendor_db.py        # 内置 OUI 数据（有序元组，保留重复声明）
+│   ├── oui_corrections.py  # IEEE 核验后的修正表（自动生成，勿手改）
+│   ├── device_analyzer.py  # 厂商 / IP / MAC → 设备类型
+│   └── os_detector.py      # TTL + 端口 + 厂商推断操作系统
+├── utils/
+│   ├── logger.py           # 命名 logger + 可全局静音的控制台流
+│   ├── network.py          # IP 校验、网段解析、ARP、主机名解析、子进程封装
+│   ├── mac.py             # MAC 规范化 / OUI 工具（唯一实现）
+│   ├── config.py           # YAML 配置：深合并默认值 + 范围校验
+│   └── export.py           # CSV / JSON / HTML / Markdown 导出（含注入防护）
+└── database/               # 预留持久化层（SQLAlchemy），当前 CLI/TUI 均未使用
+```
+
+## 3. 扫描数据流
+
+```
+NetworkScanner.scan_network(on_progress)
+  → PingScanner.scan_hosts()            批量存活检测（大网段自动提高并发）
+  → get_arp_table()                     整张 ARP 表只读一次
+  → PortScanner.scan_many()             所有 (IP, 端口) 进入同一个线程池
+  → resolve_hostnames()                 固定线程数 + 整体超时预算
+  → MacAnalyzer.get_vendor()            OUI / 虚拟化 / 随机 MAC 判定
+  → DeviceAnalyzer.get_type()           设备类型
+  → List[dict]                          可选 Exporter.to_*()
+```
+
+`on_progress(phase, done, total)` 的可选回调驱动 TUI 进度条；`phase ∈ ping / arp / ports / hostname / analyze`。
+
+**大网段**：默认单网段上限 4096 主机；显式强制扫描可放宽到 `/16`（`MAX_FORCE_HOSTS`）。入口：CLI `--force`、`scan_network(force=True)`、TUI 确认弹窗。
+
+## 4. TUI 线程模型
+
+- 扫描与环境收集全部在 Textual thread worker 中执行，不阻塞 UI。
+- 扫描线程更新界面的唯一通道是 `App.call_from_thread`。
+- 日志通过 `src/tui/log_bridge.py` 的 `TUILogHandler` 投递到 RichLog；
+  `src.*` logger 的 `propagate=False`，因此桥接 handler 必须挂到这些 logger 上，
+  且每次扫描开始前会 `ensure_tui_log_handler()` 补齐运行期新出现的 logger。
+
+## 5. TUI 控制台日志隔离（重点）
+
+Textual 使用终端交替屏幕缓冲区。任何直接写 `sys.stdout` 的内容都会覆盖界面，
+因此 TUI 进程对**所有**日志做了三层隔离：
+
+1. **入口静音**：`tui.py` 在导入/构造 App 之前调用
+   `set_console_enabled(False)`，配置加载、模块导入期间的日志也一并静音。
+2. **共享闸门**：`src/utils/logger.py` 中所有 `setup_logger` 创建的
+   `StreamHandler` 共用同一个 `ConsoleStream`。闸门关闭后，**之后新建的
+   logger/handler** 同样不会写终端，不再依赖「在 on_mount 枚举现有 logger」。
+3. **兜底**：`mute_console_logging()` 会把绕过共享流的 `StreamHandler`
+   临时指向哑流，并把 `logging.lastResort` 换成 `NullHandler`，避免第三方
+   logger 的 WARNING/ERROR 写 stderr 污染界面；退出时按引用计数恢复。
+
+日志本身仍会进入 TUI 的「📋 扫描日志」面板，不会因静音而丢失。
+
+## 6. 配置
+
+`config/config.yaml` → `load_config()` 深合并内置默认值 → `_sanitize_config()`
+校验线程数 / 超时 / 日志级别 / 导出目录。TUI 直接用该配置构造 `NetworkScanner`
+（界面开关可覆盖端口扫描与主机名解析）。
+
+## 7. 打包
+
+唯一打包路径是 `python build.py`（PyInstaller `--onedir`），产物为
+`dist/lan-scanner/lan-scanner.exe`。`lan-scanner.spec` 由 PyInstaller 在每次
+打包时自动生成（流程不反向读取），旧式 `setup.py` 已移除。新增 `src/`
+子模块时需同步 `build.py` 的 `--hidden-import` 列表。
+
+## 8. 测试
+
+`pytest tests -q`。`tests/conftest.py` 将项目根加入 `sys.path`，全部按
+`src.xxx` 导入。TUI 测试使用 Textual `run_test()` 无头驱动；未安装
+`textual` 时相关测试自动跳过。

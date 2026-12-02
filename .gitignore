@@ -1,0 +1,45 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+
+# ---- 打包产物 ----
+build/
+dist/
+*.spec.bak
+*.zip
+# PyInstaller 每次 build.py 都会按绝对路径重写该文件，不适合入库
+lan-scanner.spec
+
+# ---- 运行时输出 ----
+output/*.csv
+output/*.json
+output/*.html
+output/*.md
+logs/
+data/
+*.log
+
+# ---- IDE / 工具 ----
+.idea/
+.vscode/
+.zcode/
+.workbuddy/
+*.swp
+*.swo
+
+# ---- 本地草稿 / 会话导出（不应进入版本库） ----
+1.py
+chat_export_*.md
