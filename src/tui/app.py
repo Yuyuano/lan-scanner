@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""LAN Scanner Pro TUI 主程序（Textual 全屏界面）
+"""LAN Scanner TUI 主程序（Textual 全屏界面）
 
 布局：左侧栏（本机信息 / 网段列表 / 开关 / 操作按钮），右侧（阶段进度 + 日志/结果标签页）。
 快捷键：s 扫描选中、a 全部网段、e 导出、f 过滤、q 退出。
+界面支持中英双语：语言在启动时由系统语言/配置/环境变量决定（见 ``src/utils/i18n.py``）。
 """
 
 import sys
@@ -25,6 +26,7 @@ from textual.widgets import (
     ListItem,
     ListView,
     ProgressBar,
+    RadioButton,
     RadioSet,
     RichLog,
     Static,
@@ -33,7 +35,9 @@ from textual.widgets import (
     TabbedContent,
 )
 
+from ..utils.config import find_config_file
 from ..utils.export import Exporter
+from ..utils.i18n import configure_language, localize_value, t
 from ..utils.network import parse_network
 from .log_bridge import (
     attach_tui_log_handler,
@@ -43,19 +47,33 @@ from .log_bridge import (
     restore_console_logging,
 )
 from .worker import (
-    PHASE_LABELS,
     build_scanner,
     collect_environment,
     describe_network,
     is_large_network,
     load_tui_config,
+    phase_label,
     run_scan,
 )
 
-# 结果表列（与 _build_device 字段对应）
-RESULTS_COLUMNS = ('IP地址', 'MAC地址', '厂商', '设备类型', '主机名', '开放端口')
-
 EXPORT_FORMATS = ('csv', 'json', 'html', 'markdown')
+
+
+def results_columns() -> tuple:
+    """
+    结果表列名（与 _build_device 字段对应，按当前语言生成）
+
+    Returns:
+        tuple: 六列标题
+    """
+    return (
+        t('IP地址', 'IP address'),
+        t('MAC地址', 'MAC address'),
+        t('厂商', 'Vendor'),
+        t('设备类型', 'Device type'),
+        t('主机名', 'Hostname'),
+        t('开放端口', 'Open ports'),
+    )
 
 
 def _resource_base() -> Path:
@@ -78,15 +96,7 @@ def _find_config_path() -> Optional[str]:
     Returns:
         Optional[str]: 存在的配置文件路径；找不到返回 None（走内置默认值）
     """
-    base = _resource_base()
-    candidates = (
-        base / 'config' / 'config.yaml',
-        base / '_internal' / 'config' / 'config.yaml',
-    )
-    for candidate in candidates:
-        if candidate.exists():
-            return str(candidate)
-    return None
+    return find_config_file(_resource_base())
 
 
 # ==================== 弹窗 ====================
@@ -101,7 +111,7 @@ class ForceScanModal(ModalScreen[bool]):
     #force-buttons { height: auto; align-horizontal: center; margin-top: 1; }
     #force-buttons Button { margin: 0 1; }
     """
-    BINDINGS = [('escape', 'cancel', '取消')]
+    BINDINGS = [('escape', 'cancel', t('取消', 'Cancel'))]
 
     def __init__(self, message: str):
         super().__init__()
@@ -111,8 +121,8 @@ class ForceScanModal(ModalScreen[bool]):
         with Vertical(id='force-box'):
             yield Label(self._message)
             with Horizontal(id='force-buttons'):
-                yield Button('强制全扫描', variant='warning', id='yes')
-                yield Button('缩小为 /24', id='no')
+                yield Button(t('强制全扫描', 'Force full scan'), variant='warning', id='yes')
+                yield Button(t('缩小为 /24', 'Shrink to /24'), id='no')
 
     def action_cancel(self) -> None:
         self.dismiss(False)
@@ -133,7 +143,7 @@ class LargeNetworksModal(ModalScreen[Optional[List[str]]]):
     #large-buttons { height: auto; align-horizontal: center; margin-top: 1; }
     #large-buttons Button { margin: 0 1; }
     """
-    BINDINGS = [('escape', 'cancel', '取消')]
+    BINDINGS = [('escape', 'cancel', t('取消', 'Cancel'))]
 
     def __init__(self, large_networks: List[str]):
         super().__init__()
@@ -141,14 +151,17 @@ class LargeNetworksModal(ModalScreen[Optional[List[str]]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id='large-box'):
-            yield Label('以下网段超过默认上限，勾选需要强制全扫描的网段：')
+            yield Label(t(
+                '以下网段超过默认上限，勾选需要强制全扫描的网段：',
+                'These subnets exceed the default limit. Check the ones to scan fully:',
+            ))
             for net in self._large:
                 with Horizontal(classes='large-row'):
                     yield Switch(classes='large-switch')
                     yield Label(describe_network(net))
             with Horizontal(id='large-buttons'):
-                yield Button('开始扫描', variant='primary', id='go')
-                yield Button('取消', id='cancel')
+                yield Button(t('开始扫描', 'Start scan'), variant='primary', id='go')
+                yield Button(t('取消', 'Cancel'), id='cancel')
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -173,19 +186,22 @@ class ExportModal(ModalScreen[Optional[str]]):
     #export-buttons { height: auto; align-horizontal: center; }
     #export-buttons Button { margin: 0 1; }
     """
-    BINDINGS = [('escape', 'cancel', '取消')]
+    BINDINGS = [('escape', 'cancel', t('取消', 'Cancel'))]
 
     def compose(self) -> ComposeResult:
         with Vertical(id='export-box'):
-            yield Label('选择导出格式（保存到 output/ 目录）')
+            yield Label(t(
+                '选择导出格式（保存到 output/ 目录）',
+                'Choose an export format (saved to the output/ directory)',
+            ))
             with RadioSet(id='fmt'):
                 yield RadioButton('CSV', value=True)
                 yield RadioButton('JSON')
                 yield RadioButton('HTML')
                 yield RadioButton('Markdown')
             with Horizontal(id='export-buttons'):
-                yield Button('导出', variant='primary', id='do')
-                yield Button('取消', id='cancel')
+                yield Button(t('导出', 'Export'), variant='primary', id='do')
+                yield Button(t('取消', 'Cancel'), id='cancel')
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -209,7 +225,7 @@ class DeviceDetailModal(ModalScreen[None]):
     #detail-box Label { margin-bottom: 1; }
     #detail-box Button { margin-top: 1; }
     """
-    BINDINGS = [('escape', 'close', '关闭')]
+    BINDINGS = [('escape', 'close', t('关闭', 'Close'))]
 
     def __init__(self, device: Dict):
         super().__init__()
@@ -217,14 +233,22 @@ class DeviceDetailModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         fields = (
-            ('ip', 'IP 地址'), ('mac', 'MAC 地址'), ('vendor', '厂商'),
-            ('device_type', '设备类型'), ('hostname', '主机名'),
-            ('open_ports', '开放端口'),
+            ('ip', t('IP 地址', 'IP address')),
+            ('mac', t('MAC 地址', 'MAC address')),
+            ('vendor', t('厂商', 'Vendor')),
+            ('device_type', t('设备类型', 'Device type')),
+            ('hostname', t('主机名', 'Hostname')),
+            ('open_ports', t('开放端口', 'Open ports')),
         )
         with VerticalScroll(id='detail-box'):
             for key, label in fields:
-                yield Label(f"{label}: {self._device.get(key, '未知')}")
-            yield Button('关闭', id='close')
+                value = self._device.get(key)
+                if key == 'open_ports':
+                    value = ', '.join(str(p) for p in value) if value else t('无', 'None')
+                else:
+                    value = localize_value(value) if value else t('未知', 'Unknown')
+                yield Label(f"{label}: {value}")
+            yield Button(t('关闭', 'Close'), id='close')
 
     def action_close(self) -> None:
         self.dismiss(None)
@@ -236,10 +260,9 @@ class DeviceDetailModal(ModalScreen[None]):
 # ==================== 主应用 ====================
 
 class LanScannerApp(App):
-    """LAN Scanner Pro 主界面"""
+    """LAN Scanner 主界面"""
 
-    TITLE = 'LAN Scanner Pro'
-    SUB_TITLE = '局域网设备探测工具'
+    TITLE = 'LAN Scanner'
     CSS = """
     #body { height: 1fr; }
     #sidebar { width: 46; border-right: heavy $panel; padding: 0 1; }
@@ -259,19 +282,28 @@ class LanScannerApp(App):
     #devices { height: 1fr; }
     """
     BINDINGS = [
-        ('s', 'start_scan', '扫描选中'),
-        ('a', 'scan_all', '全部网段'),
-        ('e', 'export_results', '导出'),
-        ('f', 'focus_filter', '过滤'),
-        ('q', 'quit', '退出'),
+        ('s', 'start_scan', t('扫描选中', 'Scan selected')),
+        ('a', 'scan_all', t('全部网段', 'All networks')),
+        ('e', 'export_results', t('导出', 'Export')),
+        ('f', 'focus_filter', t('过滤', 'Filter')),
+        ('q', 'quit', t('退出', 'Quit')),
     ]
 
-    def __init__(self):
+    def __init__(self, config: Optional[Dict] = None):
+        """
+        初始化应用
+
+        Args:
+            config: 已加载的配置；None 时按运行目录自动定位 config.yaml
+        """
         super().__init__()
         # 先静音控制台日志，再加载配置：配置加载本身也会写日志，
         # 若等到 on_mount 才静音，启动瞬间仍会在终端留下一行原始日志
         self._muted_console = mute_console_logging()
-        self.config = load_tui_config(_find_config_path())
+        self.config = config if config is not None else load_tui_config(_find_config_path())
+        # 语言以配置/环境变量为准（环境变量 LAN_SCANNER_LANG 优先级最高）
+        configure_language(self.config.get('language', 'auto'))
+        self.sub_title = t('局域网设备探测工具', 'LAN device discovery')
         self.networks: List[str] = []
         self.selected_network: Optional[str] = None
         self.devices: List[Dict] = []
@@ -287,32 +319,38 @@ class LanScannerApp(App):
         yield Header(show_clock=True)
         with Horizontal(id='body'):
             with Vertical(id='sidebar'):
-                yield Static('初始化中…', id='host-info')
-                yield Label('网段（回车选择）', classes='section')
+                yield Static(t('初始化中…', 'Initializing…'), id='host-info')
+                yield Label(t('网段（回车选择）', 'Networks (Enter to select)'), classes='section')
                 yield ListView(id='net-list')
                 yield Input(
-                    placeholder='手动输入网段，如 192.168.1.0/24',
+                    placeholder=t(
+                        '手动输入网段，如 192.168.1.0/24',
+                        'Type a subnet, e.g. 192.168.1.0/24',
+                    ),
                     id='net-input',
                 )
                 with Horizontal(classes='switch-row'):
                     yield Switch(value=True, id='sw-ports')
-                    yield Label('扫描端口')
+                    yield Label(t('扫描端口', 'Scan ports'))
                 with Horizontal(classes='switch-row'):
                     yield Switch(value=True, id='sw-hostname')
-                    yield Label('解析主机名')
+                    yield Label(t('解析主机名', 'Resolve hostnames'))
                 with Horizontal(id='btn-row'):
-                    yield Button('▶ 扫描 (s)', variant='primary', id='btn-scan')
-                    yield Button('🌐 全部网段 (a)', id='btn-all')
+                    yield Button(t('▶ 扫描 (s)', '▶ Scan (s)'), variant='primary', id='btn-scan')
+                    yield Button(t('🌐 全部网段 (a)', '🌐 All networks (a)'), id='btn-all')
             with Vertical(id='main'):
-                yield Static('待机 — 选择网段后按 s 开始扫描', id='phase')
+                yield Static(
+                    t('待机 — 选择网段后按 s 开始扫描', 'Idle — select a network and press s'),
+                    id='phase',
+                )
                 yield ProgressBar(total=1, show_eta=False, id='progress')
                 with TabbedContent(id='tabs'):
-                    with TabPane('📋 扫描日志', id='pane-log'):
+                    with TabPane(t('📋 扫描日志', '📋 Scan log'), id='pane-log'):
                         yield RichLog(wrap=True, id='log')
-                    with TabPane('📊 扫描结果', id='pane-result'):
+                    with TabPane(t('📊 扫描结果', '📊 Results'), id='pane-result'):
                         with Vertical(id='result-pane'):
                             yield Input(
-                                placeholder='过滤结果（f 聚焦）…',
+                                placeholder=t('过滤结果（f 聚焦）…', 'Filter results (press f)…'),
                                 id='filter',
                             )
                             yield DataTable(cursor_type='row', id='devices')
@@ -320,7 +358,7 @@ class LanScannerApp(App):
 
     def on_mount(self) -> None:
         table = self.query_one('#devices', DataTable)
-        table.add_columns(*RESULTS_COLUMNS)
+        table.add_columns(*results_columns())
 
         # 扫描日志桥接：日志行跨线程投递到 RichLog
         self._log_handler = attach_tui_log_handler(self._on_log_line)
@@ -363,10 +401,13 @@ class LanScannerApp(App):
         env = collect_environment()
 
         def apply() -> None:
-            self.query_one('#host-info', Static).update(
-                f"本机: {env['local_ip']}（{env['hostname']}）\n"
-                f"网关: {env['gateway']}"
-            )
+            self.query_one('#host-info', Static).update(t(
+                "本机: {ip}（{hostname}）\n网关: {gateway}",
+                "Host: {ip} ({hostname})\nGateway: {gateway}",
+                ip=env['local_ip'],
+                hostname=env['hostname'],
+                gateway=localize_value(env['gateway']),
+            ))
             net_list = self.query_one('#net-list', ListView)
             for net in env['networks']:
                 net_list.append(ListItem(Label(describe_network(net))))
@@ -384,7 +425,7 @@ class LanScannerApp(App):
 
     def ui_update_progress(self, phase: str, done: int, total: int) -> None:
         """更新阶段文案与进度条（UI 线程）"""
-        label = PHASE_LABELS.get(phase, phase)
+        label = phase_label(phase)
         if total:
             text = f"{label}  {done}/{total}"
         else:
@@ -410,12 +451,17 @@ class LanScannerApp(App):
         elif self.selected_network:
             self._start_single(self.selected_network)
         else:
-            self.notify('请先选择网段、输入网段，或按 a 扫描全部', severity='warning')
+            self.notify(
+                t('请先选择网段、输入网段，或按 a 扫描全部',
+                  'Select a network, type one, or press a to scan all'),
+                severity='warning',
+            )
 
     def action_scan_all(self) -> None:
         """扫描全部发现的网段（大网段弹窗勾选强制）"""
         if self.scanning:
-            self.notify('扫描进行中，请等待完成', severity='warning')
+            self.notify(t('扫描进行中，请等待完成', 'A scan is already running, please wait'),
+                        severity='warning')
             return
         large = [n for n in self.networks if is_large_network(n)]
         if large:
@@ -431,7 +477,8 @@ class LanScannerApp(App):
     def _start_single(self, network: str) -> None:
         """扫描单个网段；大网段先弹确认"""
         if self.scanning:
-            self.notify('扫描进行中，请等待完成', severity='warning')
+            self.notify(t('扫描进行中，请等待完成', 'A scan is already running, please wait'),
+                        severity='warning')
             return
         try:
             parse_network(network)
@@ -443,15 +490,22 @@ class LanScannerApp(App):
         try:
             total = parse_network(network, allow_large=True).num_addresses
         except ValueError:
-            self.notify(f'网段表达式无效: {network}', severity='error')
+            self.notify(
+                t('网段表达式无效: {network}', 'Invalid network expression: {network}',
+                  network=network),
+                severity='error',
+            )
             return
 
         self._pending_network = network
         self.push_screen(
-            ForceScanModal(
-                f'网段 {network} 包含 {total} 个地址，'
-                f'完整扫描可能耗时数分钟。\n是否强制全扫描？'
-            ),
+            ForceScanModal(t(
+                '网段 {network} 包含 {total} 个地址，完整扫描可能耗时数分钟。\n是否强制全扫描？',
+                'Subnet {network} contains {total} addresses; a full scan may take minutes.\n'
+                'Force a full scan?',
+                network=network,
+                total=total,
+            )),
             self._on_force_decided,
         )
 
@@ -468,10 +522,12 @@ class LanScannerApp(App):
     def _run_scan(self, networks: List[str], force_set: Set[str]) -> None:
         """启动后台扫描 worker"""
         if self.scanning:
-            self.notify('扫描进行中，请等待完成', severity='warning')
+            self.notify(t('扫描进行中，请等待完成', 'A scan is already running, please wait'),
+                        severity='warning')
             return
         if not networks:
-            self.notify('未发现网段，请手动输入', severity='error')
+            self.notify(t('未发现网段，请手动输入', 'No networks found, please type one'),
+                        severity='error')
             return
 
         self.scanning = True
@@ -501,15 +557,18 @@ class LanScannerApp(App):
 
     def ui_network_start(self, network: str) -> None:
         """单个网段开始扫描"""
-        self.query_one('#phase', Static).update(f'开始扫描网段: {network}')
+        self.query_one('#phase', Static).update(
+            t('开始扫描网段: {network}', 'Scanning network: {network}', network=network)
+        )
         bar = self.query_one('#progress', ProgressBar)
         bar.total = 1
         bar.progress = 0
 
     def ui_scan_error(self, message: str) -> None:
         """扫描异常收尾"""
-        self.query_one('#log', RichLog).write(f'扫描出错: {message}')
-        self.notify(f'扫描出错: {message}', severity='error', title='失败')
+        text = t('扫描出错: {message}', 'Scan failed: {message}', message=message)
+        self.query_one('#log', RichLog).write(text)
+        self.notify(text, severity='error', title=t('失败', 'Failed'))
         self._cleanup_scan()
 
     def ui_finish_scan(self, devices: List[Dict]) -> None:
@@ -518,17 +577,23 @@ class LanScannerApp(App):
         self._populate_table(devices)
         self._cleanup_scan()
         self.query_one('#tabs', TabbedContent).active = 'pane-result'
-        self.notify(f'扫描完成，发现 {len(devices)} 个设备', title='完成')
+        self.notify(
+            t('扫描完成，发现 {count} 个设备', 'Scan complete, {count} device(s) found',
+              count=len(devices)),
+            title=t('完成', 'Done'),
+        )
 
     def _cleanup_scan(self) -> None:
         self.scanning = False
         self._set_buttons_enabled(True)
-        self.query_one('#phase', Static).update('待机 — 按 s 重新扫描')
+        self.query_one('#phase', Static).update(
+            t('待机 — 按 s 重新扫描', 'Idle — press s to rescan')
+        )
 
     # ---------- 结果表 ----------
 
     def _populate_table(self, devices: List[Dict]) -> None:
-        """按当前过滤词填充结果表"""
+        """按当前过滤词填充结果表（展示值按当前语言本地化）"""
         table = self.query_one('#devices', DataTable)
         table.clear()
         self._row_map = {}
@@ -536,8 +601,12 @@ class LanScannerApp(App):
 
         for idx, device in enumerate(devices):
             row = (
-                device['ip'], device['mac'], device['vendor'],
-                device['device_type'], device['hostname'], device['port_info'],
+                device['ip'],
+                localize_value(device.get('mac')),
+                localize_value(device.get('vendor')),
+                localize_value(device.get('device_type')),
+                localize_value(device.get('hostname')),
+                localize_value(device.get('port_info')),
             )
             if filter_text and not any(
                 filter_text in str(col).lower() for col in row
@@ -565,10 +634,12 @@ class LanScannerApp(App):
 
     def action_export_results(self) -> None:
         if self.scanning:
-            self.notify('扫描进行中，请稍后再导出', severity='warning')
+            self.notify(t('扫描进行中，请稍后再导出', 'Scanning, please export later'),
+                        severity='warning')
             return
         if not self.devices:
-            self.notify('暂无扫描结果可导出', severity='warning')
+            self.notify(t('暂无扫描结果可导出', 'No scan results to export'),
+                        severity='warning')
             return
         self.push_screen(ExportModal(), self._do_export)
 
@@ -590,9 +661,11 @@ class LanScannerApp(App):
         }
         result = handlers[fmt](self.devices)
         if result:
-            self.notify(f'已导出: {result}', title='导出成功')
+            self.notify(t('已导出: {path}', 'Exported: {path}', path=result),
+                        title=t('导出成功', 'Export complete'))
         else:
-            self.notify('导出失败，详见日志', severity='error', title='失败')
+            self.notify(t('导出失败，详见日志', 'Export failed, see the log'),
+                        severity='error', title=t('失败', 'Failed'))
 
     # ---------- 控件事件 ----------
 

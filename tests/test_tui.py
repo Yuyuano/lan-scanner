@@ -12,8 +12,9 @@ import pytest
 
 pytest.importorskip('textual')
 
-from src.tui.app import LanScannerApp, ForceScanModal
-from src.tui.worker import describe_network, is_large_network
+from src.tui.app import LanScannerApp, ForceScanModal, results_columns
+from src.tui.worker import describe_network, is_large_network, phase_label
+from src.utils import i18n
 
 FAKE_DEVICE = {
     'ip': '192.168.1.1',
@@ -50,6 +51,27 @@ class TestLargeNetworkHelpers:
 
 class TestTUIApp:
     """无头冒烟测试（textual run_test 虚拟终端）"""
+
+    def test_english_ui_strings(self, monkeypatch):
+        """英文模式下列名、阶段文案、网段说明均切换为英文"""
+        monkeypatch.setenv(i18n.LANGUAGE_ENV, 'en')
+        i18n.reset_language()
+        try:
+            assert results_columns()[0] == 'IP address'
+            assert phase_label('ping') == 'Ping sweep'
+            text = describe_network('10.3.0.0/16')
+            assert '65536' in text and 'large subnet' in text
+
+            async def scenario():
+                app = make_app()
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    assert app.sub_title == 'LAN device discovery'
+                    assert app.query_one('#btn-scan').label.plain == '▶ Scan (s)'
+
+            asyncio.run(scenario())
+        finally:
+            i18n.reset_language()
 
     def test_mount_and_widgets(self):
         """应用可无头挂载，核心组件存在"""

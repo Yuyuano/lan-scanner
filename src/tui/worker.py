@@ -7,16 +7,31 @@ from typing import Dict, List, Optional, Sequence, Set
 
 from ..scanner import NetworkScanner
 from ..utils.config import load_config
+from ..utils.i18n import t
 from ..utils.network import get_gateway, get_local_ip, get_networks, parse_network
 
-# 扫描阶段 → 界面显示文案
-PHASE_LABELS = {
-    'ping': 'Ping 存活检测',
-    'arp': '读取 ARP 表',
-    'ports': '端口扫描',
-    'hostname': '主机名解析',
-    'analyze': '设备分析',
+# 扫描阶段 -> 中英双语文案（t() 参数顺序：中文在前、英文在后）
+_PHASE_LABELS = {
+    'ping': ('Ping 存活检测', 'Ping sweep'),
+    'arp': ('读取 ARP 表', 'Reading ARP table'),
+    'ports': ('端口扫描', 'Port scan'),
+    'hostname': ('主机名解析', 'Hostname lookup'),
+    'analyze': ('设备分析', 'Device analysis'),
 }
+
+
+def phase_label(phase: str) -> str:
+    """
+    返回扫描阶段的本地化文案
+
+    Args:
+        phase: 阶段标识（ping / arp / ports / hostname / analyze）
+
+    Returns:
+        str: 当前语言的阶段文案；未知阶段原样返回
+    """
+    pair = _PHASE_LABELS.get(phase)
+    return t(pair[0], pair[1]) if pair else phase
 
 
 def describe_network(network: str) -> str:
@@ -35,7 +50,10 @@ def describe_network(network: str) -> str:
     except ValueError:
         try:
             full_net = parse_network(network, allow_large=True)
-            return f"{network}（大网段，{full_net.num_addresses} 个地址）"
+            return t(
+                f"{network}（大网段，{full_net.num_addresses} 个地址）",
+                f"{network} (large subnet, {full_net.num_addresses} addresses)",
+            )
         except ValueError:
             return network
 

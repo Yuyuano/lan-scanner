@@ -9,6 +9,7 @@ import os
 import subprocess
 from typing import Dict, List, Optional
 
+from ..utils.i18n import t
 from ..utils.logger import setup_logger
 from ..utils.network import get_arp_table, parse_network, validate_ipv4
 from .ping_scanner import PingScanner
@@ -88,7 +89,7 @@ class ARPScanner:
             List[Dict]: ARP条目列表
         """
         net = parse_network(ip_range)
-        logger.info(f"开始ARP扫描: {net}")
+        logger.info(t("开始 ARP 扫描: %s", "Starting ARP scan: %s"), net)
 
         # 先探测存活主机以填充系统 ARP 缓存（并发数受控）
         hosts = [str(ip) for ip in net.hosts()]
@@ -102,7 +103,8 @@ class ARPScanner:
             if ipaddress.IPv4Address(entry['ip']) in net
         ]
 
-        logger.info(f"ARP扫描完成: 发现 {len(filtered_entries)} 个条目")
+        logger.info(t("ARP 扫描完成: 发现 %d 个条目", "ARP scan complete: %d entries found"),
+                    len(filtered_entries))
         return filtered_entries
 
     def refresh_cache(self) -> None:
@@ -127,11 +129,13 @@ class ARPScanner:
                 timeout=10,
             )
             if result.returncode == 0:
-                logger.info("系统ARP缓存已刷新")
+                logger.info(t("系统 ARP 缓存已刷新", "System ARP cache refreshed"))
             else:
-                logger.debug("无权限刷新系统ARP缓存，仅清理进程内缓存")
+                logger.debug(t("无权限刷新系统 ARP 缓存，仅清理进程内缓存",
+                               "No permission to refresh the system ARP cache; "
+                               "cleared in-process cache only"))
         except (subprocess.SubprocessError, OSError) as e:
-            logger.debug(f"刷新ARP缓存失败（忽略）: {e}")
+            logger.debug(t("刷新 ARP 缓存失败（忽略）: %s", "Failed to refresh ARP cache (ignored): %s"), e)
 
     def get_arp_stats(self) -> Dict[str, int]:
         """

@@ -1,6 +1,6 @@
 # 架构说明
 
-本文描述 LAN Scanner Pro 当前的实际结构（以 `AGENTS.md` 为权威约定）。
+本文描述 LAN Scanner 当前的实际结构（以 `AGENTS.md` 为权威约定）。
 
 ## 1. 入口
 
@@ -37,6 +37,7 @@ src/
 │   ├── network.py          # IP 校验、网段解析、ARP、主机名解析、子进程封装
 │   ├── mac.py             # MAC 规范化 / OUI 工具（唯一实现）
 │   ├── config.py           # YAML 配置：深合并默认值 + 范围校验
+│   ├── i18n.py             # 中英双语：系统语言识别、t(zh, en) 成对文案、数据值本地化
 │   └── export.py           # CSV / JSON / HTML / Markdown 导出（含注入防护）
 └── database/               # 预留持久化层（SQLAlchemy），当前 CLI/TUI 均未使用
 ```
@@ -86,16 +87,84 @@ Textual 使用终端交替屏幕缓冲区。任何直接写 `sys.stdout` 的内�
 
 `config/config.yaml` → `load_config()` 深合并内置默认值 → `_sanitize_config()`
 校验线程数 / 超时 / 日志级别 / 导出目录。TUI 直接用该配置构造 `NetworkScanner`
-（界面开关可覆盖端口扫描与主机名解析）。
+（界面开关可覆盖端口扫描与主机名解析）。顶层 `language`（`auto` / `zh` / `en`）
+在启动时交给 `configure_language()` 解析，见第 7 节。
 
-## 7. 打包
+## 7. 国际化（i18n）
+
+`src/utils/i18n.py` 是唯一的语言状态来源，其余模块不得自建语言判断。
+
+### 7.1 语言解析优先级
+
+从高到低：
+
+1. 环境变量 `LAN_SCANNER_LANG`（`zh` / `en`，便于测试与脚本固定语言）；
+2. 显式传入的配置值：`config/config.yaml` 顶层 `language`（`auto` 表示跟随系统），
+   或 CLI `python -m src.main --lang en`；
+3. 操作系统界面语言：
+   - Windows：`ctypes.windll.kernel32.GetUserDefaultUILanguage()`，主语言 ID
+     `0x04` 判为中文，其余为英文；
+   - Linux / macOS：依次读取 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG`，
+     再兜底 `locale.getlocale()`；
+4. 无法识别时默认英文（`DEFAULT_LANGUAGE`）。
+
+归一化函数 `_normalize_language()` 接受 `zh-CN`、`zh_CN.UTF-8`、`en_US` 等写法，
+统一取语言主标签；当前只提供中英两种文案。
+
+### 7.2 文案层：`t(zh, en, **kwargs)`
+
+用户可见文案一律写成中英**成对**参数，由 `t()` 在调用时按当前语言取一条：
+
+```python
+from ..utils.i18n import t
+
+logger.info(t('发现 {n} 个设备', '{n} device(s) found', n=len(devices)))
+```
+
+- 占位符必须两侧一致；格式化失败时退回未格式化文案，避免文案问题导致崩溃。
+- 覆盖范围：`print()`、日志、argparse `help`、`ValueError` 文案、TUI 标签/弹窗、
+  导出报告的标题与表头。
+- 禁止在模块内写 `if sys.platform ...` 式语言分支，也不要直接读环境变量。
+
+### 7.3 数据层：稳定中文值 + `localize_value()`
+
+设备类型、厂商名、`未知`、`无` 等**数据层取值保持中文不变**，原因：
+
+- 扫描/分析逻辑中有基于这些取值的比较、集合与映射；
+- 既有测试与导出字段依赖稳定值，翻译进数据层会波及业务逻辑。
+
+展示与导出边界统一调用 `localize_value()`：
+
+```python
+from ..utils.i18n import localize_value
+
+row = {'vendor': localize_value(device['vendor']),
+       'device_type': localize_value(device['device_type'])}
+```
+
+中文模式下原样返回；英文模式下按 `_VALUE_TRANSLATIONS` 映射，未登记的值
+（英文厂商名、IP、MAC 等）原样返回。
+
+### 7.4 三处接入点
+
+| 接入点 | 方式 |
+|--------|------|
+| TUI | `src/tui/app.py` 的标签、表头、弹窗、状态文案均用 `t()`；`worker.py` 的阶段文案同样成对书写 |
+| CLI | `src/main.py` 的 argparse 描述/帮助、结果输出、进度与错误信息用 `t()`；`--lang` 在 argparse 解析前先预读一次，加载配置后再按「`--lang` > 配置 `language`」解析一次，环境变量始终最高 |
+| 导出 | `src/utils/export.py` 的标题、表头、页脚使用 `t()`；单元格数据值经 `localize_value()` |
+
+测试：`tests/conftest.py` 将默认语言固定为 `zh`，保证既有断言稳定；
+`tests/test_i18n.py` 通过 `set_language()` / `reset_language()` 覆盖两种语言、
+环境变量优先级、系统语言识别与 `localize_value()` 映射。
+
+## 8. 打包
 
 唯一打包路径是 `python build.py`（PyInstaller `--onedir`），产物为
 `dist/lan-scanner/lan-scanner.exe`。`lan-scanner.spec` 由 PyInstaller 在每次
 打包时自动生成（流程不反向读取），旧式 `setup.py` 已移除。新增 `src/`
 子模块时需同步 `build.py` 的 `--hidden-import` 列表。
 
-## 8. 测试
+## 9. 测试
 
 `pytest tests -q`。`tests/conftest.py` 将项目根加入 `sys.path`，全部按
 `src.xxx` 导入。TUI 测试使用 Textual `run_test()` 无头驱动；未安装

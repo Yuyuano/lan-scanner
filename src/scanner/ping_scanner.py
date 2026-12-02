@@ -11,6 +11,7 @@ import socket
 import subprocess
 from typing import Iterable, List, Optional, Set, Tuple
 
+from ..utils.i18n import t
 from ..utils.logger import setup_logger
 from ..utils.network import validate_ipv4
 
@@ -71,7 +72,8 @@ def _load_icmp_api():
         icmp_close.argtypes = [ctypes.c_void_p]
         return icmp_create, icmp_send, icmp_close
     except (OSError, AttributeError) as e:
-        logger.debug(f"原生 ICMP 接口不可用，回退 subprocess ping: {e}")
+        logger.debug(t("原生 ICMP 接口不可用，回退 subprocess ping: %s",
+                       "Native ICMP API unavailable, falling back to subprocess ping: %s"), e)
         return None
 
 
@@ -167,7 +169,7 @@ class PingScanner:
                 try:
                     alive = _icmp_ping_windows(ip, int(self.timeout * 1000), _ICMP_API)
                 except OSError as e:
-                    logger.debug(f"原生ICMP异常 {ip}: {e}")
+                    logger.debug(t("原生 ICMP 异常 %s: %s", "Native ICMP error %s: %s"), ip, e)
                     alive = None
                 if alive is not None:
                     return alive
@@ -187,7 +189,7 @@ class PingScanner:
             )
             return result.returncode == 0
         except (subprocess.SubprocessError, OSError) as e:
-            logger.debug(f"Ping失败 {ip}: {e}")
+            logger.debug(t("Ping 失败 %s: %s", "Ping failed %s: %s"), ip, e)
             return False
 
     def ping_batch(
@@ -236,12 +238,12 @@ class PingScanner:
                 try:
                     results[idx] = (ip, future.result())
                 except Exception as e:  # 线程内部异常不应中断整轮扫描
-                    logger.debug(f"Ping异常 {ip}: {e}")
+                    logger.debug(t("Ping 异常 %s: %s", "Ping error %s: %s"), ip, e)
                     results[idx] = (ip, False)
 
                 completed += 1
                 if total > PROGRESS_MIN_TASKS and completed % PROGRESS_INTERVAL == 0:
-                    logger.info("Ping进度: %d/%d", completed, total)
+                    logger.info(t("Ping 进度: %d/%d", "Ping progress: %d/%d"), completed, total)
                 if progress is not None and (
                     completed % progress_step == 0 or completed == total
                 ):
@@ -289,11 +291,13 @@ class PingScanner:
         end = min(255, int(end))
         ip_list = [f"{ip_range}.{i}" for i in range(start, end)]
 
-        logger.info(f"开始Ping扫描: {ip_range}.{start}-{end}")
+        logger.info(t("开始 Ping 扫描: %s.%d-%d", "Starting ping scan: %s.%d-%d"),
+                    ip_range, start, end)
 
         alive_hosts = sorted(self.scan_hosts(ip_list))
 
-        logger.info(f"Ping扫描完成: 发现 {len(alive_hosts)} 个存活主机")
+        logger.info(t("Ping 扫描完成: 发现 %d 个存活主机", "Ping scan complete: %d live host(s) found"),
+                    len(alive_hosts))
         return alive_hosts
 
     def traceroute(self, ip: str, max_hops: int = 30) -> List[str]:
@@ -337,5 +341,5 @@ class PingScanner:
 
             return hops
         except (subprocess.SubprocessError, OSError) as e:
-            logger.error(f"路由追踪失败 {ip}: {e}")
+            logger.error(t("路由追踪失败 %s: %s", "Traceroute failed %s: %s"), ip, e)
             return []

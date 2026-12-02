@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from ..utils.i18n import t
 from ..utils.logger import setup_logger
 from ..utils.mac import extract_oui, is_broadcast, is_multicast, normalize_mac, oui_key
 from .oui_corrections import OUI_CORRECTIONS
@@ -141,7 +142,11 @@ for _prefix, _vendor in OUI_OVERRIDES.items():
 
 if OUI_CONFLICTS:
     logger.debug(
-        "内置 OUI 表存在 %d 个重复前缀，已按首个声明/修正表解析: %s",
+        t(
+            "内置 OUI 表存在 %d 个重复前缀，已按首个声明/修正表解析: %s",
+            "Embedded OUI table has %d duplicate prefixes, resolved by "
+            "first declaration / correction table: %s",
+        ),
         len(OUI_CONFLICTS),
         ", ".join(sorted(OUI_CONFLICTS)),
     )
@@ -333,9 +338,23 @@ class MacAnalyzer:
 
         try:
             self._external_index = self._load_oui_file(path)
-            logger.info("已加载外部 OUI 库: %s (%d 条)", path, len(self._external_index))
+            logger.info(
+                t(
+                    "已加载外部 OUI 库: %s (%d 条)",
+                    "Loaded external OUI database: %s (%d entries)",
+                ),
+                path,
+                len(self._external_index),
+            )
         except Exception as e:
-            logger.warning("外部 OUI 库加载失败 %s: %s", path, e)
+            logger.warning(
+                t(
+                    "外部 OUI 库加载失败 %s: %s",
+                    "Failed to load external OUI database %s: %s",
+                ),
+                path,
+                e,
+            )
             self._external_index = {}
 
         return self._external_index or None

@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from .i18n import get_language, localize_value, t
 from .logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -70,11 +71,11 @@ class Exporter:
                     })
                 writer.writerows(rows)
 
-            logger.info(f"CSV导出成功: {filepath}")
+            logger.info(t("CSV导出成功: %s", "CSV export succeeded: %s"), filepath)
             return str(filepath)
 
         except (OSError, csv.Error) as e:
-            logger.error(f"CSV导出失败: {e}")
+            logger.error(t("CSV导出失败: %s", "CSV export failed: %s"), e)
             return ""
 
     def to_json(self, data: List[Dict], filename: str = None, pretty: bool = True) -> str:
@@ -95,7 +96,8 @@ class Exporter:
             export_data = {
                 'scan_time': datetime.now().isoformat(),
                 'total_devices': len(data),
-                'devices': data,
+                # 字段名保持英文 key，只把字符串值本地化为当前语言
+                'devices': [self._localize_record(item) for item in data],
             }
 
             with open(filepath, 'w', encoding='utf-8') as f:
@@ -104,11 +106,11 @@ class Exporter:
                 else:
                     json.dump(export_data, f, ensure_ascii=False, default=str)
 
-            logger.info(f"JSON导出成功: {filepath}")
+            logger.info(t("JSON导出成功: %s", "JSON export succeeded: %s"), filepath)
             return str(filepath)
 
         except (OSError, TypeError, ValueError) as e:
-            logger.error(f"JSON导出失败: {e}")
+            logger.error(t("JSON导出失败: %s", "JSON export failed: %s"), e)
             return ""
 
     def to_html(self, data: List[Dict], filename: str = None) -> str:
@@ -130,11 +132,11 @@ class Exporter:
             with open(filepath, 'w', encoding='utf-8') as f:
                 f.write(html_content)
 
-            logger.info(f"HTML导出成功: {filepath}")
+            logger.info(t("HTML导出成功: %s", "HTML export succeeded: %s"), filepath)
             return str(filepath)
 
         except OSError as e:
-            logger.error(f"HTML导出失败: {e}")
+            logger.error(t("HTML导出失败: %s", "HTML export failed: %s"), e)
             return ""
 
     def to_markdown(self, data: List[Dict], filename: str = None) -> str:
@@ -156,11 +158,13 @@ class Exporter:
             with open(filepath, 'w', encoding='utf-8') as f:
                 f.write(md_content)
 
-            logger.info(f"Markdown导出成功: {filepath}")
+            logger.info(
+                t("Markdown导出成功: %s", "Markdown export succeeded: %s"), filepath
+            )
             return str(filepath)
 
         except OSError as e:
-            logger.error(f"Markdown导出失败: {e}")
+            logger.error(t("Markdown导出失败: %s", "Markdown export failed: %s"), e)
             return ""
 
     def get_output_path(self, filename: str) -> Path:
@@ -177,6 +181,11 @@ class Exporter:
 
     # ==================== 内容生成 ====================
 
+    @staticmethod
+    def _html_lang() -> str:
+        """HTML ``lang`` 属性随当前界面语言变化（zh → ``zh-CN``，en → ``en``）"""
+        return 'zh-CN' if get_language() == 'zh' else 'en'
+
     def _generate_html(self, data: List[Dict]) -> str:
         """
         生成HTML内容（所有动态内容均经过转义）
@@ -191,9 +200,11 @@ class Exporter:
 
         if not data:
             return (
-                "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
-                "<title>局域网扫描结果</title></head>"
-                "<body><h1>没有数据</h1></body></html>"
+                f"<!DOCTYPE html><html lang=\"{self._html_lang()}\">"
+                "<head><meta charset=\"UTF-8\">"
+                f"<title>{html.escape(t('局域网扫描结果', 'LAN Scan Results'), quote=True)}</title>"
+                "</head>"
+                f"<body><h1>{html.escape(t('没有数据', 'No data'), quote=True)}</h1></body></html>"
             )
 
         fields = self._collect_fields(data)
@@ -211,12 +222,12 @@ class Exporter:
             rows.append(f"<tr>{cells}</tr>")
 
         return f"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{self._html_lang()}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <title>局域网扫描结果</title>
+    <title>{html.escape(t('局域网扫描结果', 'LAN Scan Results'), quote=True)}</title>
     <style>
         body {{
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -263,10 +274,10 @@ class Exporter:
     </style>
 </head>
 <body>
-    <h1>🌐 局域网扫描结果</h1>
+    <h1>{html.escape(t('🌐 局域网扫描结果', '🌐 LAN Scan Results'), quote=True)}</h1>
     <div class="info">
-        <p>扫描时间: {generated_at}</p>
-        <p>发现设备: {len(data)} 个</p>
+        <p>{html.escape(t('扫描时间', 'Scan time'), quote=True)}: {html.escape(generated_at)}</p>
+        <p>{html.escape(t('发现设备: {n} 个', 'Devices found: {n}', n=len(data)), quote=True)}</p>
     </div>
     <table>
         <thead>
@@ -277,7 +288,7 @@ class Exporter:
         </tbody>
     </table>
     <div class="footer">
-        <p>Generated by LAN Scanner Pro</p>
+        <p>{html.escape(t('由 LAN Scanner 生成', 'Generated by LAN Scanner'), quote=True)}</p>
     </div>
 </body>
 </html>"""
@@ -293,7 +304,7 @@ class Exporter:
             str: Markdown内容
         """
         if not data:
-            return "# 没有数据\n"
+            return f"# {t('没有数据', 'No data')}\n"
 
         fields = self._collect_fields(data)
         header = "| " + " | ".join(self._md_safe(str(f)) for f in fields) + " |"
@@ -307,11 +318,11 @@ class Exporter:
             ]
             rows.append("| " + " | ".join(values) + " |")
 
-        return f"""# 🌐 局域网扫描结果
+        return f"""# {t('🌐 局域网扫描结果', '🌐 LAN Scan Results')}
 
-**扫描时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+**{t('扫描时间', 'Scan time')}**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 
-**发现设备**: {len(data)} 个
+**{t('发现设备: {n} 个', 'Devices found: {n}', n=len(data))}**
 
 ---
 
@@ -321,7 +332,7 @@ class Exporter:
 
 ---
 
-*Generated by LAN Scanner Pro*
+*{t('由 LAN Scanner 生成', 'Generated by LAN Scanner')}*
 """
 
     # ==================== 工具方法 ====================
@@ -350,10 +361,54 @@ class Exporter:
 
     @staticmethod
     def _format_value(value: Any) -> str:
-        """将字段值转换为字符串（列表用逗号连接）"""
+        """
+        将字段值转换为展示字符串（列表用逗号连接，中文数据值本地化）
+
+        本地化只发生在展示层：设备类型、厂商、``未知``/``无`` 等中文数据值
+        按当前语言转换；IP、MAC、端口等原文值原样输出。
+
+        Args:
+            value: 原始值
+
+        Returns:
+            str: 展示用文本
+        """
         if isinstance(value, (list, tuple, set)):
-            return ', '.join(str(v) for v in value)
-        return '' if value is None else str(value)
+            return ', '.join(Exporter._format_value(item) for item in value)
+        return localize_value(value)
+
+    @staticmethod
+    def _localize_json_value(value: Any) -> Any:
+        """
+        JSON 值的本地化（只转换字符串，数字/布尔等保持原类型）
+
+        Args:
+            value: 原始值
+
+        Returns:
+            Any: 本地化后的值
+        """
+        if isinstance(value, str):
+            return localize_value(value)
+        if isinstance(value, (list, tuple)):
+            return [Exporter._localize_json_value(item) for item in value]
+        return value
+
+    @staticmethod
+    def _localize_record(record: Dict) -> Dict:
+        """
+        导出前本地化记录的字符串值（字段名保持原样）
+
+        Args:
+            record: 单条设备记录
+
+        Returns:
+            Dict: 值已本地化的新记录
+        """
+        return {
+            key: Exporter._localize_json_value(value)
+            for key, value in record.items()
+        }
 
     @staticmethod
     def _csv_safe(value: str) -> str:
@@ -410,14 +465,26 @@ class Exporter:
         candidate = Path(filename)
 
         if '..' in candidate.parts:
-            raise ValueError(f"非法输出路径（不允许路径穿越）: {filename!r}")
+            raise ValueError(
+                t(
+                    "非法输出路径（不允许路径穿越）: {filename}",
+                    "Illegal output path (path traversal is not allowed): {filename}",
+                    filename=repr(filename),
+                )
+            )
 
         if candidate.is_absolute() or candidate.parent != Path('.'):
             path = candidate.expanduser()
         else:
             name = candidate.name
             if not name or name in ('.', '..'):
-                raise ValueError(f"非法文件名: {filename!r}")
+                raise ValueError(
+                    t(
+                        "非法文件名: {filename}",
+                        "Illegal filename: {filename}",
+                        filename=repr(filename),
+                    )
+                )
             path = self.output_dir / name
 
         path.parent.mkdir(parents=True, exist_ok=True)

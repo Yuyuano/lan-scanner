@@ -8,6 +8,7 @@ import concurrent.futures
 import socket
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from ..utils.i18n import localize_value, t
 from ..utils.logger import setup_logger
 from ..utils.network import validate_ipv4
 
@@ -94,7 +95,7 @@ class PortScanner:
                 result = sock.connect_ex((ip, port))
                 return port, result == 0
         except OSError as e:
-            logger.debug(f"端口扫描失败 {ip}:{port}: {e}")
+            logger.debug(t("端口扫描失败 %s:%s: %s", "Port scan failed %s:%s: %s"), ip, port, e)
             return port, False
 
     def scan(self, ip: str, ports: Optional[List[int]] = None) -> List[int]:
@@ -127,7 +128,7 @@ class PortScanner:
                 try:
                     port, is_open = future.result()
                 except Exception as e:  # 单个端口失败不影响整体
-                    logger.debug(f"端口扫描异常 {ip}: {e}")
+                    logger.debug(t("端口扫描异常 %s: %s", "Port scan error %s: %s"), ip, e)
                     continue
                 if is_open:
                     open_ports.append(port)
@@ -186,7 +187,7 @@ class PortScanner:
                 try:
                     port, is_open = future.result()
                 except Exception as e:
-                    logger.debug(f"端口扫描异常 {ip}: {e}")
+                    logger.debug(t("端口扫描异常 %s: %s", "Port scan error %s: %s"), ip, e)
                     continue
                 if is_open:
                     results[ip].append(port)
@@ -222,7 +223,7 @@ class PortScanner:
         Returns:
             str: 服务名称
         """
-        return COMMON_PORTS.get(port, f"Port {port}")
+        return localize_value(COMMON_PORTS.get(port, f"Port {port}"))
 
     def scan_range(self, ip: str, start_port: int = 1, end_port: int = 1024) -> List[int]:
         """
@@ -267,7 +268,7 @@ class PortScanner:
 
                 return banner
         except (OSError, ValueError) as e:
-            logger.debug(f"Banner抓取失败 {ip}:{port}: {e}")
+            logger.debug(t("Banner 抓取失败 %s:%s: %s", "Banner grab failed %s:%s: %s"), ip, port, e)
             return ""
 
     @staticmethod

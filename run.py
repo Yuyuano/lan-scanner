@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-LAN Scanner Pro — 独立运行入口
+LAN Scanner — 独立运行入口
 """
 
 import os
@@ -15,35 +15,83 @@ sys.path.insert(0, str(project_root))
 
 from src.scanner import NetworkScanner
 from src.utils.export import Exporter
+from src.utils.i18n import configure_language, localize_value, t
 from src.utils.logger import setup_logger
 from src.utils.network import parse_network, shrink_network
 
 logger = setup_logger(__name__)
 
 
+def _display_width(text) -> int:
+    """计算终端显示宽度（中文按 2 列计，复用 NetworkScanner 的实现）"""
+    return NetworkScanner._display_width(str(text))
+
+
+def _pad(text, width: int) -> str:
+    """按显示宽度左对齐填充，避免中英文混排时列错位"""
+    value = str(text)
+    return value + ' ' * max(0, width - _display_width(value))
+
+
 def print_banner():
     """打印横幅"""
-    banner = """
+    banner = f"""
 ======================================================================
-🌐 LAN Scanner Pro v1.0.0
-   局域网设备探测工具
-   支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描
+🌐 LAN Scanner v1.1.0
+   {t('局域网设备探测工具', 'LAN device discovery tool')}
+   {t('支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描',
+      'Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan')}
 ======================================================================
     """
     print(banner)
 
 
 def print_results(devices):
-    """打印扫描结果表格"""
-    print("\n" + "=" * 90)
-    print(f"{'序号':<4} {'IP地址':<16} {'MAC地址':<18} {'厂商':<12} {'设备类型':<15} {'主机名':<15} {'开放端口'}")
-    print("-" * 90)
+    """打印扫描结果表格（列宽按当前语言的实际内容自适应）"""
+    headers = [
+        t('序号', 'No.'),
+        t('IP地址', 'IP Address'),
+        t('MAC地址', 'MAC Address'),
+        t('厂商', 'Vendor'),
+        t('设备类型', 'Device Type'),
+        t('主机名', 'Hostname'),
+    ]
+    port_header = t('开放端口', 'Open Ports')
+
+    rows = []
+    port_infos = []
     for idx, device in enumerate(devices, 1):
+        rows.append([
+            str(idx),
+            str(device['ip']),
+            localize_value(device.get('mac', '未知')),
+            localize_value(device.get('vendor', '未知')),
+            localize_value(device.get('device_type', '未知')),
+            localize_value(device.get('hostname', '未知')),
+        ])
         port_info = ', '.join(str(p) for p in device.get('open_ports', [])) or '无'
-        print(f"{idx:<4} {device['ip']:<16} {device.get('mac', '未知'):<18} "
-              f"{device.get('vendor', '未知'):<12} {device.get('device_type', '未知'):<15} "
-              f"{device.get('hostname', '未知'):<15} {port_info}")
-    print("=" * 90)
+        port_infos.append(localize_value(port_info))
+
+    widths = []
+    for column, header in enumerate(headers):
+        width = _display_width(header)
+        for row in rows:
+            width = max(width, _display_width(row[column]))
+        widths.append(width + 2)
+
+    header_line = ' '.join(
+        _pad(header, width) for header, width in zip(headers, widths)
+    )
+    header_line = f"{header_line} {port_header}"
+    total_width = _display_width(header_line)
+
+    print("\n" + "=" * total_width)
+    print(header_line)
+    print("-" * total_width)
+    for row, port_info in zip(rows, port_infos):
+        line = ' '.join(_pad(value, width) for value, width in zip(row, widths))
+        print(f"{line} {port_info}")
+    print("=" * total_width)
 
 
 def print_stats(devices, total_time):
@@ -56,14 +104,16 @@ def print_stats(devices, total_time):
         type_count[dtype] = type_count.get(dtype, 0) + 1
         vendor_count[vendor] = vendor_count.get(vendor, 0) + 1
 
-    print("\n📊 设备类型统计:")
+    print(t("\n📊 设备类型统计:", "\n📊 Device type breakdown:"))
     for dtype, count in sorted(type_count.items(), key=lambda x: x[1], reverse=True):
-        print(f"   {dtype}: {count} 个")
-    print("\n🏢 厂商统计:")
+        print(t("   {dtype}: {count} 个", "   {dtype}: {count}", dtype=localize_value(dtype), count=count))
+    print(t("\n🏢 厂商统计:", "\n🏢 Vendor breakdown:"))
     for vendor, count in sorted(vendor_count.items(), key=lambda x: x[1], reverse=True):
         if vendor != "未知":
-            print(f"   {vendor}: {count} 个")
-    print(f"\n⏱️  总扫描耗时: {total_time:.2f} 秒")
+            print(t("   {vendor}: {count} 个", "   {vendor}: {count}",
+                    vendor=localize_value(vendor), count=count))
+    print(t("\n⏱️  总扫描耗时: {seconds:.2f} 秒", "\n⏱️  Total scan time: {seconds:.2f} s",
+            seconds=total_time))
 
 
 def describe_network(network):
@@ -82,7 +132,9 @@ def describe_network(network):
     except ValueError:
         try:
             full_net = parse_network(network, allow_large=True)
-            return f"{network}（大网段，{full_net.num_addresses} 个地址）"
+            return t("{network}（大网段，{count} 个地址）",
+                     "{network} (large network, {count} addresses)",
+                     network=network, count=full_net.num_addresses)
         except ValueError:
             return network
 
@@ -110,66 +162,68 @@ def is_large_network(network):
 
 def choose_network(scanner):
     """让用户选择扫描模式"""
-    print("\n📡 扫描模式:")
-    print("   [1] 自动扫描所有网段")
-    print("   [2] 指定网段扫描")
+    print(t("\n📡 扫描模式:", "\n📡 Scan mode:"))
+    print(t("   [1] 自动扫描所有网段", "   [1] Scan all detected networks automatically"))
+    print(t("   [2] 指定网段扫描", "   [2] Scan a specified network"))
 
     while True:
-        choice = input("\n请选择 (1/2): ").strip()
+        choice = input(t("\n请选择 (1/2): ", "\nSelect (1/2): ")).strip()
         if choice == "1":
             return None  # None 表示自动扫描所有网段
         elif choice == "2":
             networks = scanner.get_networks()
             if not networks:
-                print("⚠️  未发现任何网段，将自动扫描")
+                print(t("⚠️  未发现任何网段，将自动扫描", "⚠️  No network detected, falling back to automatic scan"))
                 return None
-            print("\n📡 发现以下网段:")
+            print(t("\n📡 发现以下网段:", "\n📡 Detected networks:"))
             for i, net in enumerate(networks, 1):
                 print(f"   [{i}] {describe_network(net)}")
-            print(f"   [0] 手动输入网段")
+            print(t("   [0] 手动输入网段", "   [0] Enter a network manually"))
             while True:
-                sub = input("\n请选择网段编号，或输入自定义网段: ").strip()
+                sub = input(t("\n请选择网段编号，或输入自定义网段: ",
+                              "\nSelect a network number, or enter a custom network: ")).strip()
                 if sub == "0":
-                    custom = input("请输入网段 (例如 192.168.1.0/24): ").strip()
+                    custom = input(t("请输入网段 (例如 192.168.1.0/24): ",
+                                     "Enter network (e.g. 192.168.1.0/24): ")).strip()
                     if custom:
                         return custom
                 elif sub.isdigit():
                     idx = int(sub) - 1
                     if 0 <= idx < len(networks):
                         return networks[idx]
-                print("⚠️  输入无效，请重试")
+                print(t("⚠️  输入无效，请重试", "⚠️  Invalid input, please try again"))
         else:
-            print("⚠️  请输入 1 或 2")
+            print(t("⚠️  请输入 1 或 2", "⚠️  Please enter 1 or 2"))
 
 
 def choose_export(devices, exporter):
     """让用户选择导出格式"""
-    print("\n📄 导出扫描结果:")
-    print("   [1] 不导出")
+    print(t("\n📄 导出扫描结果:", "\n📄 Export scan results:"))
+    print(t("   [1] 不导出", "   [1] Do not export"))
     print("   [2] CSV")
     print("   [3] JSON")
     print("   [4] HTML")
-    print("   [5] 全部格式")
+    print(t("   [5] 全部格式", "   [5] All formats"))
 
     while True:
-        choice = input("\n请选择 (1/2/3/4/5): ").strip()
+        choice = input(t("\n请选择 (1/2/3/4/5): ", "\nSelect (1/2/3/4/5): ")).strip()
         if choice == "1":
-            print("已跳过导出")
+            print(t("已跳过导出", "Export skipped"))
             return
         elif choice == "2":
             path = exporter.to_csv(devices)
             if path:
-                print(f"✅ CSV 已保存: {path}")
+                print(t("✅ CSV 已保存: {path}", "✅ CSV saved: {path}", path=path))
             break
         elif choice == "3":
             path = exporter.to_json(devices)
             if path:
-                print(f"✅ JSON 已保存: {path}")
+                print(t("✅ JSON 已保存: {path}", "✅ JSON saved: {path}", path=path))
             break
         elif choice == "4":
             path = exporter.to_html(devices)
             if path:
-                print(f"✅ HTML 已保存: {path}")
+                print(t("✅ HTML 已保存: {path}", "✅ HTML saved: {path}", path=path))
             break
         elif choice == "5":
             paths = []
@@ -180,12 +234,12 @@ def choose_export(devices, exporter):
             p = exporter.to_html(devices)
             if p: paths.append(f"HTML: {p}")
             if paths:
-                print("✅ 全部格式已保存:")
+                print(t("✅ 全部格式已保存:", "✅ All formats saved:"))
                 for p in paths:
                     print(f"   {p}")
             break
         else:
-            print("⚠️  请输入 1-5")
+            print(t("⚠️  请输入 1-5", "⚠️  Please enter 1-5"))
 
 
 def scan_chosen_network(scanner, network):
@@ -207,24 +261,27 @@ def scan_chosen_network(scanner, network):
 
     # 表达式本身非法时 shrink_network 返回 None，直接向上抛错
     if shrink_network(network, 24) is None:
-        raise ValueError(f"无效网段: {network!r}")
+        raise ValueError(t("无效网段: {network!r}", "Invalid network: {network!r}", network=network))
 
     try:
         full_net = parse_network(network, allow_large=True)
     except ValueError as e:
         # 超过强制扫描上限（大于 /16），仍按默认行为缩小为 /24
-        print(f"⚠️  {e}，将缩小为 /24 扫描")
+        print(t("⚠️  {error}，将缩小为 /24 扫描", "⚠️  {error}; shrinking to /24 scan", error=e))
         return scanner.scan_network(network, shrink_large=True)
 
     answer = input(
-        f"⚠️  网段 {full_net} 包含 {full_net.num_addresses} 个地址，"
-        f"完整扫描可能耗时数分钟。是否强制扫描? (y/N): "
+        t("⚠️  网段 {network} 包含 {count} 个地址，完整扫描可能耗时数分钟。是否强制扫描? (y/N): ",
+          "⚠️  Network {network} has {count} addresses; a full scan may take several minutes. "
+          "Force scan? (y/N): ",
+          network=full_net, count=full_net.num_addresses)
     ).strip().lower()
     if answer == 'y':
-        print("⚠️  已启用强制扫描，Ping 进度会定期输出")
+        print(t("⚠️  已启用强制扫描，Ping 进度会定期输出",
+                "⚠️  Force scan enabled; ping progress will be reported periodically"))
         return scanner.scan_network(network, force=True)
 
-    print("已保持默认行为：缩小为 /24 扫描")
+    print(t("已保持默认行为：缩小为 /24 扫描", "Keeping default behavior: shrinking to /24 scan"))
     return scanner.scan_network(network, shrink_large=True)
 
 
@@ -244,19 +301,24 @@ def ask_force_large_networks(networks):
             continue
         full_net = parse_network(net, allow_large=True)
         answer = input(
-            f"⚠️  发现大网段 {net}（{full_net.num_addresses} 个地址）。"
-            f"是否全扫描该网段? (y/N): "
+            t("⚠️  发现大网段 {network}（{count} 个地址）。是否全扫描该网段? (y/N): ",
+              "⚠️  Large network {network} found ({count} addresses). Scan it fully? (y/N): ",
+              network=net, count=full_net.num_addresses)
         ).strip().lower()
         if answer == 'y':
-            print("⚠️  已启用强制扫描，Ping 进度会定期输出")
+            print(t("⚠️  已启用强制扫描，Ping 进度会定期输出",
+                    "⚠️  Force scan enabled; ping progress will be reported periodically"))
             force_networks.append(net)
         else:
-            print(f"已保持默认行为：{net} 将缩小为 /24 扫描")
+            print(t("已保持默认行为：{network} 将缩小为 /24 扫描",
+                    "Keeping default behavior: {network} will be shrunk to a /24 scan", network=net))
     return force_networks
 
 
 def main():
     """主函数"""
+    configure_language("auto")
+
     if sys.platform == "win32":
         try:
             sys.stdout.reconfigure(encoding='utf-8')
@@ -269,8 +331,9 @@ def main():
     scanner = NetworkScanner(max_workers=100, timeout=1.0, scan_ports=True)
     exporter = Exporter()
 
-    print(f"\n📍 本机 IP: {scanner.local_ip}")
-    print(f"🚪 默认网关: {scanner.gateway}")
+    print(t("\n📍 本机 IP: {ip}", "\n📍 Local IP: {ip}", ip=scanner.local_ip))
+    print(t("🚪 默认网关: {gateway}", "🚪 Default gateway: {gateway}",
+            gateway=localize_value(scanner.gateway)))
 
     # === 1. 选择扫描模式 ===
     network = choose_network(scanner)
@@ -278,38 +341,38 @@ def main():
     # === 2. 执行扫描 ===
     start_time = time.time()
     if network:
-        print(f"\n📡 扫描网段: {network}")
+        print(t("\n📡 扫描网段: {network}", "\n📡 Scanning network: {network}", network=network))
         devices = scan_chosen_network(scanner, network)
     else:
         networks = scanner.get_networks()
-        print(f"\n📡 发现 {len(networks)} 个网段:")
+        print(t("\n📡 发现 {count} 个网段:", "\n📡 Found {count} network(s):", count=len(networks)))
         for net in networks:
             print(f"   - {describe_network(net)}")
         force_networks = ask_force_large_networks(networks)
         devices = scanner.scan_all_networks(force_networks=force_networks)
     total_time = time.time() - start_time
 
-    print(f"\n✅ 发现 {len(devices)} 个活跃设备")
+    print(t("\n✅ 发现 {count} 个活跃设备", "\n✅ Found {count} active device(s)", count=len(devices)))
 
     # === 3. 显示结果 ===
     if devices:
         print_results(devices)
         print_stats(devices, total_time)
     else:
-        print("⚠️  未发现任何活跃设备")
+        print(t("⚠️  未发现任何活跃设备", "⚠️  No active device found"))
 
     # === 4. 选择是否导出 ===
     if devices:
         choose_export(devices, exporter)
 
-    print("\n✅ 扫描完成！")
+    print(t("\n✅ 扫描完成！", "\n✅ Scan complete!"))
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        print(f"\n❌ 程序出错: {e}")
+        print(t("\n❌ 程序出错: {error}", "\n❌ Program error: {error}", error=e))
         import traceback
         traceback.print_exc()
-    input("\n按 Enter 键退出...")
+    input(t("\n按 Enter 键退出...", "\nPress Enter to exit..."))

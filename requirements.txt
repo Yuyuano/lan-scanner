@@ -1,4 +1,4 @@
-# LAN Scanner Pro - 依赖清单
+# LAN Scanner - 依赖清单
 
 # 网络工具
 python-nmap>=0.7.1          # Nmap Python绑定

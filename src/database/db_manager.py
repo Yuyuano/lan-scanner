@@ -9,6 +9,7 @@ from typing import List, Optional, Dict, Any
 from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker, Session
 from .models import Base, Device, DevicePort, ScanResult, ScanHistory, AlertRule, AlertLog
+from ..utils.i18n import t
 from ..utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -29,7 +30,7 @@ class DatabaseManager:
         
         # 创建表
         Base.metadata.create_all(self.engine)
-        logger.info(f"数据库初始化完成: {db_url}")
+        logger.info(t("数据库初始化完成: {url}", "Database initialized: {url}", url=db_url))
     
     def get_session(self) -> Session:
         """获取数据库会话"""
@@ -435,4 +436,4 @@ class DatabaseManager:
             ).delete()
             
             session.commit()
-            logger.info(f"已清理 {days} 天前的旧数据")
+            logger.info(t("已清理 {days} 天前的旧数据", "Purged data older than {days} day(s)", days=days))

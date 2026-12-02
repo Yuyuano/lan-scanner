@@ -18,6 +18,7 @@ import unicodedata
 from typing import Dict, List, Optional, Sequence
 
 from ..analyzer import DeviceAnalyzer, MacAnalyzer
+from ..utils.i18n import localize_value, t
 from ..utils.logger import setup_logger
 from ..utils.mac import normalize_mac
 from ..utils.network import (
@@ -88,7 +89,9 @@ class NetworkScanner:
         self.gateway = self._get_gateway()
         self.hostname = socket.gethostname()
 
-        logger.info("扫描器初始化完成: 本机IP=%s, 网关=%s", self.local_ip, self.gateway)
+        logger.info(t("扫描器初始化完成: 本机IP=%s, 网关=%s",
+                      "Scanner initialized: local IP=%s, gateway=%s"),
+                    self.local_ip, self.gateway)
 
     # ==================== 本机信息 ====================
 
@@ -196,7 +199,7 @@ class NetworkScanner:
         """
         if force:
             net = parse_network(network, allow_large=True)
-            logger.warning("强制扫描大网段: %s", net)
+            logger.warning(t("强制扫描大网段: %s", "Force scanning large network: %s"), net)
         else:
             try:
                 net = parse_network(network)
@@ -206,17 +209,18 @@ class NetworkScanner:
                 net = shrink_network(network, 24)
                 if net is None:
                     raise
-                logger.warning("网段 %s 过大，已缩小为 %s", network, net)
+                logger.warning(t("网段 %s 过大，已缩小为 %s", "Network %s too large, shrunk to %s"), network, net)
 
         hosts = expand_hosts(net)
 
-        logger.info("开始扫描网段: %s（%d 个地址）", net, len(hosts))
+        logger.info(t("开始扫描网段: %s（%d 个地址）", "Scanning network %s (%d addresses)"), net, len(hosts))
 
         # 阶段1: 批量存活检测（大网段自动提升并发到上限）
         ping_workers = None
         if len(hosts) > MAX_HOSTS_PER_NETWORK:
             ping_workers = min(1024, max(self.max_workers, 512))
-            logger.info("大网段扫描，Ping 并发线程数提升为 %d", ping_workers)
+            logger.info(t("大网段扫描，Ping 并发线程数提升为 %d",
+                          "Large network scan, ping concurrency raised to %d"), ping_workers)
         if on_progress:
             on_progress('ping', 0, len(hosts))
         alive = self.ping_scanner.scan_hosts(
@@ -225,7 +229,7 @@ class NetworkScanner:
             if on_progress else None,
         )
         if not alive:
-            logger.info("网段 %s 未发现存活主机", net)
+            logger.info(t("网段 %s 未发现存活主机", "No live host found in network %s"), net)
             return []
 
         # 阶段2: 一次性读取 ARP 表
@@ -260,7 +264,8 @@ class NetworkScanner:
             for ip in sorted(alive, key=self._ip_sort_key)
         ]
 
-        logger.info("网段 %s 扫描完成，发现 %d 个设备", net, len(devices))
+        logger.info(t("网段 %s 扫描完成，发现 %d 个设备", "Network %s scan complete, %d device(s) found"),
+                    net, len(devices))
         return devices
 
     def scan_all_networks(
@@ -288,7 +293,7 @@ class NetworkScanner:
                 else:
                     all_devices.extend(self.scan_network(network, shrink_large=True))
             except ValueError as e:
-                logger.warning("跳过无效网段 %s: %s", network, e)
+                logger.warning(t("跳过无效网段 %s: %s", "Skipping invalid network %s: %s"), network, e)
 
         # 去重（保留首次出现）
         seen_ips = set()
@@ -362,30 +367,56 @@ class NetworkScanner:
 
     def print_results(self, devices: List[Dict]):
         """
-        打印扫描结果
+        打印扫描结果（列宽按当前语言的实际内容自适应，避免英文长文本错列）
 
         Args:
             devices: 设备列表
         """
-        print("\n" + "=" * 100)
-        print(
-            f"{self._pad('序号', 4)} {self._pad('IP地址', 16)} {self._pad('MAC地址', 19)} "
-            f"{self._pad('厂商', 18)} {self._pad('设备类型', 16)} {self._pad('主机名', 22)} 开放端口"
-        )
-        print("-" * 100)
+        headers = [
+            t('序号', 'No.'),
+            t('IP地址', 'IP Address'),
+            t('MAC地址', 'MAC Address'),
+            t('厂商', 'Vendor'),
+            t('设备类型', 'Device Type'),
+            t('主机名', 'Hostname'),
+        ]
+        port_header = t('开放端口', 'Open Ports')
 
+        rows: List[List[str]] = []
+        port_infos: List[str] = []
         for idx, device in enumerate(devices, 1):
-            print(
-                f"{self._pad(idx, 4)} "
-                f"{self._pad(device.get('ip', ''), 16)} "
-                f"{self._pad(device.get('mac', ''), 19)} "
-                f"{self._pad(device.get('vendor', ''), 18)} "
-                f"{self._pad(device.get('device_type', ''), 16)} "
-                f"{self._pad(device.get('hostname', ''), 22)} "
-                f"{self._safe_text(device.get('port_info', ''))}"
-            )
+            rows.append([
+                str(idx),
+                str(device.get('ip', '')),
+                localize_value(device.get('mac', '')),
+                localize_value(device.get('vendor', '')),
+                localize_value(device.get('device_type', '')),
+                localize_value(device.get('hostname', '')),
+            ])
+            port_infos.append(self._safe_text(localize_value(device.get('port_info', ''))))
 
-        print("=" * 100)
+        widths = []
+        for column, header in enumerate(headers):
+            width = self._display_width(header)
+            for row in rows:
+                width = max(width, self._display_width(row[column]))
+            widths.append(width + 2)
+
+        header_line = " ".join(
+            self._pad(header, width) for header, width in zip(headers, widths)
+        )
+        header_line = f"{header_line} {port_header}"
+        total_width = self._display_width(header_line)
+
+        print("\n" + "=" * total_width)
+        print(header_line)
+        print("-" * total_width)
+        for row, port_info in zip(rows, port_infos):
+            line = " ".join(
+                self._pad(value, width) for value, width in zip(row, widths)
+            )
+            print(f"{line} {port_info}")
+        print("=" * total_width)
 
     def export_results(self, devices: List[Dict], filepath: str, format: str = 'csv'):
         """
@@ -410,10 +441,10 @@ class NetworkScanner:
 
         handler = handlers.get(format)
         if not handler:
-            logger.error("不支持的导出格式: %s", format)
+            logger.error(t("不支持的导出格式: %s", "Unsupported export format: %s"), format)
             return None
 
         result = handler(devices, filepath)
         if result:
-            logger.info("扫描结果已导出: %s", result)
+            logger.info(t("扫描结果已导出: %s", "Scan results exported: %s"), result)
         return result

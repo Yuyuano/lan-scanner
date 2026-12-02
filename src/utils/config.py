@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 import yaml
 
+from .i18n import t
 from .logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -29,6 +30,8 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """
     # 默认配置
     default_config = {
+        # 界面语言：auto（跟随系统）/ zh / en
+        'language': 'auto',
         'scanner': {
             'max_workers': 100,
             'ping_timeout': 1,
@@ -111,7 +114,9 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     config_file = Path(config_path)
 
     if not config_file.exists():
-        logger.warning(f"配置文件不存在: {config_path}，使用默认配置")
+        logger.warning(t("配置文件不存在: {path}，使用默认配置",
+                       "Config file not found: {path}, using defaults",
+                       path=config_path))
         return copy.deepcopy(default_config)
 
     try:
@@ -121,17 +126,19 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         if user_config is None:
             user_config = {}
         if not isinstance(user_config, dict):
-            raise ValueError("配置文件根节点必须是映射（key: value）")
+            raise ValueError(t("配置文件根节点必须是映射（key: value）",
+                           "Config root must be a mapping (key: value)"))
 
         # 合并配置
         config = _merge_configs(default_config, user_config)
         config = _sanitize_config(config)
 
-        logger.info(f"配置文件加载成功: {config_path}")
+        logger.info(t("配置文件加载成功: {path}", "Config file loaded: {path}", path=config_path))
         return config
 
     except (OSError, yaml.YAMLError, ValueError) as e:
-        logger.error(f"配置文件加载失败: {e}，使用默认配置")
+        logger.error(t("配置文件加载失败: {error}，使用默认配置",
+                       "Failed to load config: {error}, using defaults", error=e))
         return copy.deepcopy(default_config)
 
 
@@ -169,17 +176,28 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
     Returns:
         Dict: 校验/修正后的配置
     """
+    language = str(config.get('language', 'auto')).strip().lower()
+    if language not in ('auto', 'zh', 'en'):
+        logger.warning(t("配置项 language={value} 非法，已回退为 auto",
+                         "Invalid config language={value}, falling back to auto",
+                         value=language))
+        language = 'auto'
+    config['language'] = language
+
     scanner = config.get('scanner', {})
 
     def _clamp(key: str, minimum: float, maximum: float, cast=float):
         try:
             value = cast(scanner.get(key))
         except (TypeError, ValueError):
-            logger.warning(f"配置项 scanner.{key} 非法，使用默认值")
+            logger.warning(t("配置项 scanner.{key} 非法，使用默认值",
+                         "Invalid config scanner.{key}, using default", key=key))
             return
         clamped = max(minimum, min(maximum, value))
         if clamped != value:
-            logger.warning(f"配置项 scanner.{key}={value} 超出范围，已修正为 {clamped}")
+            logger.warning(t("配置项 scanner.{key}={value} 超出范围，已修正为 {clamped}",
+                         "Config scanner.{key}={value} out of range, clamped to {clamped}",
+                         key=key, value=value, clamped=clamped))
         scanner[key] = clamped
 
     _clamp('max_workers', 1, 1024, int)
@@ -195,6 +213,30 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
         config['export']['directory'] = './output'
 
     return config
+
+
+def find_config_file(base_dir: Any) -> Optional[str]:
+    """
+    在运行目录下定位 config.yaml
+
+    源码运行时配置位于项目根的 ``config/``；PyInstaller 6 打包后数据文件会被
+    放进 ``_internal/config/``，因此两处都要探测。
+
+    Args:
+        base_dir: 基准目录（源码根目录或 exe 所在目录）
+
+    Returns:
+        Optional[str]: 存在的配置文件路径；找不到返回 None
+    """
+    base = Path(base_dir)
+    candidates = (
+        base / 'config' / 'config.yaml',
+        base / '_internal' / 'config' / 'config.yaml',
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 def save_config(config: Dict[str, Any], config_path: str) -> bool:
@@ -215,9 +257,9 @@ def save_config(config: Dict[str, Any], config_path: str) -> bool:
         with open(config_file, 'w', encoding='utf-8') as f:
             yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True)
 
-        logger.info(f"配置文件保存成功: {config_path}")
+        logger.info(t("配置文件保存成功: {path}", "Config file saved: {path}", path=config_path))
         return True
 
     except (OSError, yaml.YAMLError) as e:
-        logger.error(f"配置文件保存失败: {e}")
+        logger.error(t("配置文件保存失败: {error}", "Failed to save config: {error}", error=e))
         return False

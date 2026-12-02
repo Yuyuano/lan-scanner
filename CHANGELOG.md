@@ -1,5 +1,56 @@
 # CHANGELOG
 
+## v1.1.0 — 2026-12-02 — 中英双语（i18n）+ 项目更名 LAN Scanner
+
+### 新增：中英双语界面（i18n）
+
+- 新增 `src/utils/i18n.py`，集中管理语言状态：
+  - 启动时自动识别系统界面语言：Windows 读取 `GetUserDefaultUILanguage`；
+    Linux / macOS 读取 `LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG`；
+    均无法识别时默认英文。
+  - 用户可见文案统一使用成对写法 `t(zh, en, **kwargs)`。
+  - 数据层保持稳定中文值（设备类型 / 厂商 / `未知` / `无`），展示与导出时
+    经 `localize_value()` 转换。
+- 手动切换语言：
+  - 环境变量：`LAN_SCANNER_LANG=zh` / `LAN_SCANNER_LANG=en`；
+  - 配置文件：`config/config.yaml` 顶层 `language: auto | zh | en`；
+  - 命令行：`python -m src.main --lang en`。
+- 优先级：环境变量 > 配置 / `--lang` > 系统界面语言。
+- 接入点：TUI 标签/表头/弹窗与阶段文案、CLI 参数帮助与输出、导出报告标题与表头。
+- 新增 `tests/test_i18n.py`；`tests/conftest.py` 将测试默认语言固定为 `zh`，
+  保证既有断言稳定。
+
+### 更名：产品名统一为 LAN Scanner
+
+- 去掉旧产品名的 “Pro” 后缀，统一为 **LAN Scanner**，覆盖 TUI 标题、CLI 描述、
+  控制台输出、导出报告页脚、打包脚本提示与全部文档。
+- 仓库地址：<https://github.com/Yuyuano/lan-scanner>。
+
+### 新增：MIT LICENSE
+
+- 新增标准 MIT 许可证全文，`Copyright (c) 2026 Yuyuan (Yuyuano)`。
+- README 增加 MIT 徽章与 License 章节。
+
+### 文档
+
+- `README.md` 重写为中英双语：英文在前、简体中文在后，顶部提供语言跳转；
+  新增国际化章节，更新功能表、运行方式、快捷键、目录结构、测试、打包、
+  TUI 日志隔离、OUI 更新、输出示例与后续计划。
+- `AGENTS.md`：改名；新增 `src/utils/i18n.py` 架构条目与 i18n 编码约定
+  （`t()` 成对文案、`localize_value()` 边界、禁止模块内自建语言判断）；
+  测试章节加入 `pytest tests/test_i18n.py -v`，并补充 `--lang` 说明。
+- `docs/architecture.md`：新增第 7 节「国际化（i18n）」设计（语言解析优先级、
+  文案层、数据层边界、TUI/CLI/导出三处接入），原打包/测试章节顺延。
+- `docs/development.md`：新增「界面语言（i18n）：切换、测试与排障」章节，
+  含乱码与语言未切换的排查表。
+- `IMPROVEMENTS.md`：仅更新产品名，内容不变。
+
+### 兼容性
+
+- `config/config.yaml` 新增顶层 `language`（默认 `auto`，跟随系统）。
+- CLI 新增 `--lang {auto,zh,en}`；未指定时行为与 1.0.0 一致（中文系统仍显示中文）。
+- 数据层字段取值不变，导出字段名不变；英文模式下仅展示文本被翻译。
+
 ## 2026-12-02 — TUI 后台日志隔离修复 + 项目整理
 
 ### 修复：TUI 扫描时后台日志突破界面

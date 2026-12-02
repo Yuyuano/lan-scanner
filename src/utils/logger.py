@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from .i18n import t
+
 # 全局控制台日志开关：False 时所有 setup_logger 创建的控制台 handler 全部哑火
 _console_enabled = True
 
@@ -154,6 +156,8 @@ def setup_logger(
             file_handler.setFormatter(formatter)
             logger.addHandler(file_handler)
         except OSError:
-            logger.warning("日志文件创建失败: %s", log_file)
+            logger.warning(
+                t("日志文件创建失败: %s", "Failed to create log file: %s"), log_file
+            )
 
     return logger

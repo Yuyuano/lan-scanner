@@ -9,6 +9,7 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from ..utils.i18n import t
 from ..utils.logger import setup_logger
 from ..utils.network import run_capture
 from .mac_analyzer import MacAnalyzer
@@ -213,5 +214,5 @@ def get_ttl(ip: str, timeout: float = 1.0, platform: Optional[str] = None) -> Op
         match = re.search(r'ttl[=:]\s*(\d+)', output, re.IGNORECASE)
         return int(match.group(1)) if match else None
     except (subprocess.SubprocessError, OSError, ValueError) as e:
-        logger.debug(f"TTL检测失败 {ip}: {e}")
+        logger.debug(t("TTL检测失败 %s: %s", "TTL detection failed %s: %s"), ip, e)
         return None

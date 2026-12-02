@@ -1,4 +1,7 @@
-# LAN Scanner Pro 配置文件
+# LAN Scanner 配置文件
+
+# 界面语言 / UI language: auto（跟随系统 / follow system）、zh、en
+language: auto
 
 # 扫描配置
 scanner:

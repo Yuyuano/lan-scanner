@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Dict, Iterable, List, Optional, Union
 
+from .i18n import t
 from .logger import setup_logger
 from .mac import is_multicast, normalize_mac
 
@@ -104,16 +105,20 @@ def validate_ipv4(value: str) -> str:
         ValueError: 不是合法 IPv4 地址
     """
     if not isinstance(value, str):
-        raise ValueError(f"无效的IP地址: {value!r}")
+        raise ValueError(
+            t("无效的IP地址: {value}", "Invalid IP address: {value}", value=repr(value))
+        )
 
     text = value.strip()
     if not text:
-        raise ValueError("IP地址不能为空")
+        raise ValueError(t("IP地址不能为空", "IP address must not be empty"))
 
     try:
         return str(ipaddress.IPv4Address(text))
     except ipaddress.AddressValueError as e:
-        raise ValueError(f"无效的IP地址: {value!r}") from e
+        raise ValueError(
+            t("无效的IP地址: {value}", "Invalid IP address: {value}", value=repr(value))
+        ) from e
 
 
 def parse_network(network: str, allow_large: bool = False) -> ipaddress.IPv4Network:
@@ -136,7 +141,7 @@ def parse_network(network: str, allow_large: bool = False) -> ipaddress.IPv4Netw
     """
     text = str(network).strip()
     if not text:
-        raise ValueError("网段不能为空")
+        raise ValueError(t("网段不能为空", "Network must not be empty"))
 
     if '/' not in text:
         parts = text.split('.')
@@ -145,19 +150,29 @@ def parse_network(network: str, allow_large: bool = False) -> ipaddress.IPv4Netw
         elif len(parts) == 4:
             text = f"{text}/32"
         else:
-            raise ValueError(f"无效网段: {network!r}")
+            raise ValueError(
+                t("无效网段: {network}", "Invalid network: {network}", network=repr(network))
+            )
 
     try:
         net = ipaddress.ip_network(text, strict=False)
     except ValueError as e:
-        raise ValueError(f"无效网段: {network!r}") from e
+        raise ValueError(
+            t("无效网段: {network}", "Invalid network: {network}", network=repr(network))
+        ) from e
 
     if net.version != 4:
-        raise ValueError("仅支持 IPv4 网段")
+        raise ValueError(t("仅支持 IPv4 网段", "Only IPv4 networks are supported"))
 
     if net.num_addresses > MAX_FORCE_HOSTS:
         raise ValueError(
-            f"网段过大: {network}（即使强制扫描也最多支持 {MAX_FORCE_HOSTS} 个地址）"
+            t(
+                "网段过大: {network}（即使强制扫描也最多支持 {max_hosts} 个地址）",
+                "Network too large: {network} (even forced scans support at most "
+                "{max_hosts} addresses)",
+                network=network,
+                max_hosts=MAX_FORCE_HOSTS,
+            )
         )
 
     if allow_large:
@@ -165,8 +180,14 @@ def parse_network(network: str, allow_large: bool = False) -> ipaddress.IPv4Netw
 
     if net.num_addresses > MAX_HOSTS_PER_NETWORK + 2:
         raise ValueError(
-            f"网段过大: {network}（最多支持 {MAX_HOSTS_PER_NETWORK} 个主机，"
-            f"可使用强制扫描扫描大网段）"
+            t(
+                "网段过大: {network}（最多支持 {max_hosts} 个主机，"
+                "可使用强制扫描扫描大网段）",
+                "Network too large: {network} (at most {max_hosts} hosts; "
+                "use forced scan to scan large networks)",
+                network=network,
+                max_hosts=MAX_HOSTS_PER_NETWORK,
+            )
         )
 
     return net
@@ -221,7 +242,7 @@ def get_local_ip() -> str:
             s.connect(("8.8.8.8", 80))
             return s.getsockname()[0]
     except OSError as e:
-        logger.error(f"获取本机IP失败: {e}")
+        logger.error(t("获取本机IP失败: %s", "Failed to get local IP: %s"), e)
         return "127.0.0.1"
 
 
@@ -251,7 +272,7 @@ def get_gateway(timeout: float = 10.0) -> str:
             if match:
                 return match.group(1)
     except (subprocess.SubprocessError, OSError) as e:
-        logger.error(f"获取网关失败: {e}")
+        logger.error(t("获取网关失败: %s", "Failed to get gateway: %s"), e)
     return "未知"
 
 
@@ -312,7 +333,7 @@ def get_networks(refresh: bool = False) -> List[str]:
                 if not ip.startswith('127.'):
                     networks.append(f"{ip}/{cidr}")
     except (subprocess.SubprocessError, OSError) as e:
-        logger.error(f"获取网段失败: {e}")
+        logger.error(t("获取网段失败: %s", "Failed to get local networks: %s"), e)
 
     # 去重并保持顺序
     seen = set()
@@ -387,7 +408,9 @@ def get_arp_table(timeout: float = 10.0) -> Dict[str, str]:
                 if entries:
                     return entries
         except (subprocess.SubprocessError, OSError) as e:
-            logger.debug(f"读取 ARP 表失败 {cmd}: {e}")
+            logger.debug(
+                t("读取 ARP 表失败 %s: %s", "Failed to read ARP table %s: %s"), cmd, e
+            )
 
     return {}
 
@@ -530,7 +553,9 @@ def is_port_open(ip: str, port: int, timeout: float = 1.0) -> bool:
             sock.settimeout(timeout)
             return sock.connect_ex((ip, port)) == 0
     except OSError as e:
-        logger.debug(f"端口检测失败 {ip}:{port}: {e}")
+        logger.debug(
+            t("端口检测失败 %s:%s: %s", "Port check failed %s:%s: %s"), ip, port, e
+        )
         return False
 
 
@@ -564,7 +589,7 @@ def ping(ip: str, timeout: float = 1.0) -> bool:
         )
         return result.returncode == 0
     except (subprocess.SubprocessError, OSError) as e:
-        logger.debug(f"Ping失败 {ip}: {e}")
+        logger.debug(t("Ping失败 %s: %s", "Ping failed %s: %s"), ip, e)
         return False
 
 
@@ -605,7 +630,7 @@ def traceroute(ip: str, max_hops: int = 30) -> List[str]:
                     hops.append(parts[1])
             return hops
     except (subprocess.SubprocessError, OSError) as e:
-        logger.error(f"路由追踪失败 {ip}: {e}")
+        logger.error(t("路由追踪失败 %s: %s", "Traceroute failed %s: %s"), ip, e)
         return []
 
 
@@ -622,7 +647,9 @@ def resolve_dns(hostname: str) -> Optional[str]:
     try:
         return socket.gethostbyname(hostname)
     except (OSError, socket.error, UnicodeError) as e:
-        logger.debug(f"DNS解析失败 {hostname}: {e}")
+        logger.debug(
+            t("DNS解析失败 %s: %s", "DNS resolution failed %s: %s"), hostname, e
+        )
         return None
 
 
@@ -664,6 +691,8 @@ def get_network_interfaces() -> List[dict]:
                         current_interface = None
                         break
     except (subprocess.SubprocessError, OSError, ValueError) as e:
-        logger.error(f"获取网络接口失败: {e}")
+        logger.error(
+            t("获取网络接口失败: %s", "Failed to get network interfaces: %s"), e
+        )
 
     return interfaces

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-LAN Scanner Pro — 一键打包脚本
+LAN Scanner — 一键打包脚本
 用法: python build.py
 """
 
 import subprocess
 import sys
 from pathlib import Path
+
+ROOT = Path(__file__).parent.absolute()
+sys.path.insert(0, str(ROOT))
+
+from src.utils.i18n import configure_language, t  # noqa: E402
 
 
 def _force_utf8_console() -> None:
@@ -20,8 +25,8 @@ def _force_utf8_console() -> None:
 
 
 _force_utf8_console()
+configure_language('auto')
 
-ROOT = Path(__file__).parent.absolute()
 DIST = ROOT / "dist" / "lan-scanner"
 
 # ============================================================
@@ -71,6 +76,7 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "src.utils.config",
     "--hidden-import", "src.utils.export",
     "--hidden-import", "src.utils.network",
+    "--hidden-import", "src.utils.i18n",
     "--hidden-import", "src.database",
     "--hidden-import", "src.database.db_manager",
     "--hidden-import", "src.database.models",
@@ -104,38 +110,40 @@ def check_pyinstaller():
 
 def main():
     print("=" * 60)
-    print("  LAN Scanner Pro — 打包工具")
+    print("  " + t("LAN Scanner — 打包工具", "LAN Scanner — build script"))
     print("=" * 60)
 
     # 检查 PyInstaller
     if not check_pyinstaller():
-        print("\n⚠️  PyInstaller 未安装，正在安装...")
+        print("\n" + t("⚠️  PyInstaller 未安装，正在安装...",
+                       "⚠️  PyInstaller is not installed, installing..."))
         subprocess.check_call(
             [sys.executable, "-m", "pip", "install", "pyinstaller"]
         )
-        print("✅ PyInstaller 安装完成\n")
+        print(t("✅ PyInstaller 安装完成\n", "✅ PyInstaller installed\n"))
 
     # 打包
-    print(f"📦 开始打包...\n")
+    print(t("📦 开始打包...\n", "📦 Building...\n"))
     try:
         subprocess.check_call(
             [sys.executable, "-m", "PyInstaller"] + PYINSTALLER_ARGS,
             cwd=str(ROOT),
         )
     except subprocess.CalledProcessError as e:
-        print(f"\n❌ 打包失败 (exit code {e.returncode})")
+        print(t(f"\n❌ 打包失败 (exit code {e.returncode})",
+                f"\n❌ Build failed (exit code {e.returncode})"))
         sys.exit(1)
 
     # 检查输出
     exe = DIST / "lan-scanner.exe"
     if exe.exists():
         print("\n" + "=" * 60)
-        print(f"  ✅ 打包成功！")
-        print(f"  📁 输出目录: {DIST}")
-        print(f"  ⚡ 可执行文件: {exe}")
+        print(t("  ✅ 打包成功！", "  ✅ Build succeeded!"))
+        print(t(f"  📁 输出目录: {DIST}", f"  📁 Output directory: {DIST}"))
+        print(t(f"  ⚡ 可执行文件: {exe}", f"  ⚡ Executable: {exe}"))
         print("=" * 60)
     else:
-        print(f"\n❌ 未找到输出文件: {exe}")
+        print(t(f"\n❌ 未找到输出文件: {exe}", f"\n❌ Output file not found: {exe}"))
         sys.exit(1)
 
 
