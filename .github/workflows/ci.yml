@@ -29,8 +29,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Install ruff
-        run: python -m pip install --disable-pip-version-check ruff
+      - name: Install lint dependencies
+        # checker 通过 src.utils 导入 i18n，会触发 utils/__init__ 里的 yaml 导入
+        run: python -m pip install --disable-pip-version-check ruff pyyaml
       - name: Ruff (syntax errors / undefined names)
         run: python -m ruff check --isolated --select E9,F63,F7,F82 --output-format=github .
       - name: PyInstaller hidden imports are in sync with src/
