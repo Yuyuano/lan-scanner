@@ -276,8 +276,9 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 | `release.yml` | 推送 `v*` 标签 | 校验标签与 `src/__init__.py` 版本一致 → 跑测试/检查 → 构建 exe、安装包、便携版与校验和 → 创建 GitHub Release |
 
 `package` 与 `release` 都通过复合 Action `.github/actions/setup-inno-setup/` 下载并静默
-安装最新版 Inno Setup；安装完成后把 `INNO_SETUP_DIR` 写入环境变量，供
-`build_installer.py` 自动定位 `ISCC.exe`。
+安装固定版本 Inno Setup 7.1.1（官方 GitHub Release 资产 `innosetup-7.1.1-x64.exe`），
+安装完成后把 `INNO_SETUP_DIR` 写入环境变量，供 `build_installer.py` 自动定位
+`ISCC.exe`；升级 Inno Setup 时同步更新 Action 里的下载 URL。
 
 CI 使用 `requirements-dev.txt` 而不是 `requirements.txt`：后者包含 scapy、pandas、
 matplotlib、netifaces 等历史可选项，其中 `netifaces` 没有 cp312 预编译 wheel，在

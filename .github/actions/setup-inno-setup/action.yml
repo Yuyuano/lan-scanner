@@ -8,8 +8,11 @@ runs:
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
+        # 固定版本，保证 CI 可复现；升级 Inno Setup 时同步更新此 URL
+        # （官方下载页：https://jrsoftware.org/isdl.php）
+        $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
         $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
-        Invoke-WebRequest -Uri 'https://jrsoftware.org/download.php/is.exe' -OutFile $installer -MaximumRedirection 5
+        Invoke-WebRequest -Uri $url -OutFile $installer -MaximumRedirection 5
 
         $process = Start-Process -FilePath $installer `
           -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' `
