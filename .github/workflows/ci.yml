@@ -75,7 +75,7 @@ jobs:
       - name: Build installer + portable zip + checksums
         run: python build_installer.py --skip-build
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: lan-scanner-windows-x64
           path: |
