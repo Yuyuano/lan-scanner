@@ -1,5 +1,75 @@
 # CHANGELOG
 
+## v1.1.1 — 2026-12-06 — CI、Windows 安装包与发布流水线
+
+### 新增：GitHub Actions CI
+
+- 新增 `.github/workflows/ci.yml`，push / PR 到 `main` 及手动触发时运行：
+  - `lint`：ruff 定向检查（`E9,F63,F7,F82`，拦截语法错误与未定义名称）+
+    PyInstaller 隐藏导入一致性检查；
+  - `test`：`python -m pytest tests -q`；
+  - `package`：非 PR 事件下构建 exe + 安装包，并上传 Actions artifact。
+- 新增 `tools/check_pyinstaller_hidden_imports.py`：用 AST 读取 `build.py` 的
+  `--hidden-import`，与 `src/` 下全部模块双向核对（缺漏 / 失效都会失败）。
+- 新增 `tests/test_packaging.py`：覆盖隐藏导入一致性与安装包四段版本号转换。
+- 新增 `requirements-dev.txt`：CI 只安装运行 / 测试 / 打包所需的精简依赖，避免在
+  CI 上源码编译 `netifaces` 等非必需包，同时缩短构建时间。
+
+### 新增：Windows 安装包（Inno Setup）
+
+- 新增 `build_installer.py`：
+  - 自动定位 `ISCC.exe`（`--iscc` → `INNO_SETUP_DIR` → `PATH` → 注册表 →
+    Program Files），本机可直接使用 `D:\Inno Setup 7`；
+  - 版本号读取自 `src/__init__.py`，转换为 Windows 版本资源所需的四段数字；
+  - 一次生成安装包、便携版 zip 与 `SHA256SUMS.txt`（zip 内含 README 与 LICENSE）；
+  - 支持 `--skip-build` / `--rebuild` / `--no-zip` / `--no-checksums` / `--version`。
+- 新增 `installer/lan-scanner.iss`：
+  - 简体中文 + English 双语安装向导（系统缺少中文语言文件时自动回退英文）；
+  - 默认当前用户安装（无需管理员），安装时可选择所有用户；
+  - 开始菜单快捷方式、可选桌面图标、卸载入口；
+  - 安装目录附带 `README.md` 与 `LICENSE.txt`，并在向导中显示 MIT 许可证；
+  - `output\` 目录授予 Users:Modify，所有用户安装后普通用户也能导出报告。
+- 新增 `assets/lan-scanner.ico` 雷达风格图标，同时用于 exe、安装程序、快捷方式与
+  卸载入口；`build.py` 通过 `--icon` 接入。
+- `build.py` 的 `--hidden-import` 补充 `src.main`。
+
+### 新增：Release 流水线
+
+- 新增 `.github/workflows/release.yml`：推送 `v*` 标签时自动：
+  1. 校验标签与 `src/__init__.py` 的 `__version__` 一致（不一致直接失败）；
+  2. 运行打包一致性与测试；
+  3. 构建 exe 与 Inno Setup 安装包；
+  4. 创建 GitHub Release，附带安装包、便携版 zip 与 `SHA256SUMS.txt`；
+     标签含 `-` 时自动标记为 prerelease。
+- 新增 `.github/actions/setup-inno-setup/` 复合 Action，在 CI 上下载并静默安装
+  最新版 Inno Setup，导出 `INNO_SETUP_DIR`。
+
+### 修复
+
+- 修复 `src/tui/log_bridge.py` 的静音恢复缺陷：同一个 handler 挂在多个
+  `src.*` logger 上时（pytest 9.2 的 `LogCaptureHandler` 即如此），旧实现会
+  把哑流当成原始流写回，导致测试读取捕获内容时报 `AttributeError`。现在按
+  handler 去重，只记录一次原始流；新增对应回归用例。
+- `src/main.py` / `run.py` 的启动横幅改为读取 `src/__init__.py` 的
+  `__version__`，发版时不再需要手工同步横幅里的版本号。
+
+### 文档
+
+- `README.md`：新增 CI 徽章与 Releases 链接；安装方式拆分为 Windows 安装包 /
+  便携版 / 源码运行；新增「构建 Windows 安装包」「CI 与发布」章节；更新目录结构、
+  测试与贡献说明（中英双语同步）。
+- `docs/development.md`：扩充打包章节（安装包构建、ISCC 定位顺序、参数、产物、
+  静默安装验证、排障表）；新增 CI 与发布流程章节。
+- `docs/architecture.md`：更新打包设计，补充 Inno Setup 安装包、CI 与公开测试说明。
+- `AGENTS.md`：更新构建命令、架构树、关键文件表与打包/发布约定。
+- `CHANGELOG.md`：新增本小节。
+
+### 兼容性
+
+- 运行行为无变化；源码运行、CLI 与 TUI 不受影响。
+- 安装包仅支持 64 位 Windows 10 / 11（由 Inno Setup `ArchitecturesAllowed` 限定）。
+- 发版前需先修改 `src/__init__.py` 的 `__version__`，再打同名 `v*` 标签。
+
 ## v1.1.0 — 2026-12-02 — 中英双语（i18n）+ 项目更名 LAN Scanner
 
 ### 新增：中英双语界面（i18n）

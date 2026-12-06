@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: '3.12'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  release:
+    name: Build & publish
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Verify tag matches src/__init__.py version
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}' -replace '^v', ''
+          $version = (python -c "from src import __version__; print(__version__)").Trim()
+          Write-Host "Tag version : $tag"
+          Write-Host "Package ver.: $version"
+          if ($tag -ne $version) {
+            throw "Tag v$tag does not match src/__init__.py __version__ '$version'. Bump the version before tagging."
+          }
+
+      - name: Check PyInstaller hidden imports
+        run: python tools/check_pyinstaller_hidden_imports.py
+      - name: Run tests
+        run: python -m pytest tests -q
+
+      - name: Setup Inno Setup
+        uses: ./.github/actions/setup-inno-setup
+      - name: Build exe
+        run: python build.py
+      - name: Build installer + portable zip + checksums
+        run: python build_installer.py --skip-build
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          body: |
+            ## 📦 下载 / Downloads
+
+            | 文件 / File | 说明 / Notes |
+            |-------------|--------------|
+            | `LAN-Scanner-*-Setup.exe` | Windows 安装包（Inno Setup）：默认按当前用户安装，无需管理员；向导中可改为所有用户；含开始菜单快捷方式与可选桌面图标 |
+            | `LAN-Scanner-*-portable.zip` | 免安装便携版：解压后运行 `lan-scanner\lan-scanner.exe` |
+            | `SHA256SUMS.txt` | SHA-256 校验和 |
+
+            安装包与便携版均面向 64 位 Windows 10 / 11。
+            The installer and portable build target 64-bit Windows 10 / 11.
+
+            校验下载文件 / Verify downloads:
+
+            ```powershell
+            Get-FileHash .\LAN-Scanner-*-Setup.exe -Algorithm SHA256
+            # 与 SHA256SUMS.txt 中的值比较
+            ```
+          files: |
+            dist/installer/*.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt

@@ -13,6 +13,7 @@ from pathlib import Path
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
+from src import __version__
 from src.scanner import NetworkScanner
 from src.utils.export import Exporter
 from src.utils.i18n import configure_language, localize_value, t
@@ -37,7 +38,7 @@ def print_banner():
     """打印横幅"""
     banner = f"""
 ======================================================================
-🌐 LAN Scanner v1.1.0
+🌐 LAN Scanner v{__version__}
    {t('局域网设备探测工具', 'LAN device discovery tool')}
    {t('支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描',
       'Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan')}

@@ -1,0 +1,49 @@
+name: Setup Inno Setup
+description: Download and silently install the latest Inno Setup, then expose INNO_SETUP_DIR.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Inno Setup
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+        Invoke-WebRequest -Uri 'https://jrsoftware.org/download.php/is.exe' -OutFile $installer -MaximumRedirection 5
+
+        $process = Start-Process -FilePath $installer `
+          -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' `
+          -Wait -PassThru
+        if ($process.ExitCode -ne 0) {
+          throw "Inno Setup installer exited with code $($process.ExitCode)"
+        }
+
+        $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) |
+          Where-Object { $_ -and (Test-Path $_) }
+        $candidates = @()
+        foreach ($root in $roots) {
+          foreach ($dir in (Get-ChildItem -Path $root -Filter 'Inno Setup*' -Directory -ErrorAction SilentlyContinue)) {
+            $candidate = Join-Path $dir.FullName 'ISCC.exe'
+            if (Test-Path $candidate) {
+              $candidates += $candidate
+            }
+          }
+        }
+
+        if (-not $candidates) {
+          throw 'ISCC.exe was not found after installing Inno Setup.'
+        }
+
+        # 运行器可能预装了旧版 Inno Setup；优先使用目录名中版本号最高的一份
+        $iscc = $candidates |
+          Sort-Object {
+            if ((Split-Path (Split-Path $_ -Parent) -Leaf) -match '(\d+(?:\.\d+)*)') {
+              [version]$Matches[1]
+            } else {
+              [version]'0.0'
+            }
+          } -Descending |
+          Select-Object -First 1
+
+        Write-Host "ISCC: $iscc"
+        "INNO_SETUP_DIR=$((Get-Item $iscc).DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

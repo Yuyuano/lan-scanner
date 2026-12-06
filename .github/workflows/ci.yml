@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.12'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  lint:
+    name: Lint & packaging metadata
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install ruff
+        run: python -m pip install --disable-pip-version-check ruff
+      - name: Ruff (syntax errors / undefined names)
+        run: python -m ruff check --isolated --select E9,F63,F7,F82 --output-format=github .
+      - name: PyInstaller hidden imports are in sync with src/
+        run: python tools/check_pyinstaller_hidden_imports.py
+
+  test:
+    name: Tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest tests -q
+
+  package:
+    name: Package exe + installer
+    needs: [lint, test]
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Setup Inno Setup
+        uses: ./.github/actions/setup-inno-setup
+      - name: Build exe
+        run: python build.py
+      - name: Build installer + portable zip + checksums
+        run: python build_installer.py --skip-build
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-scanner-windows-x64
+          path: |
+            dist/installer/*.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

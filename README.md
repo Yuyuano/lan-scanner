@@ -5,8 +5,9 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Python](https://img.shields.io/badge/python-3.12-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
+[![CI](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml)
 
-**v1.1.0** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
+**v1.1.1** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
 
 ---
 
@@ -26,9 +27,30 @@ LAN Scanner is a LAN device discovery tool that ships both as a **Textual full-s
 | Multi-subnet scan | ✅ | Auto-discovers all local subnets; large subnets require confirmation before a forced full scan |
 | Reports | ✅ | CSV / JSON / HTML / Markdown, escaped against injection |
 | Internationalization | ✅ | Auto-detects the system UI language; override via env / config / CLI |
-| One-command build | ✅ | `python build.py` → `dist/lan-scanner/lan-scanner.exe` (onedir) |
+| Windows installer | ✅ | Inno Setup 7 wizard (Chinese / English), per-user or all-users install, Start-menu shortcut, optional desktop icon, uninstall entry |
+| CI / releases | ✅ | GitHub Actions: lint, packaging consistency, tests; tagged releases attach installer, portable zip and checksums |
+| One-command build | ✅ | `python build.py` → `dist/lan-scanner/lan-scanner.exe` (onedir); `python build_installer.py` → Setup.exe |
 
 ### 🖥️ Install & Run
+
+#### Option A — Windows installer (recommended)
+
+1. Download `LAN-Scanner-<version>-Setup.exe` from the
+   [latest release](https://github.com/Yuyuano/lan-scanner/releases/latest).
+2. Run it. The wizard defaults to a **per-user** installation (no administrator rights needed) and
+   lets you switch to all users; it adds a Start-menu shortcut and an optional desktop icon.
+3. Launch **LAN Scanner** from the Start menu. Uninstall it via *Settings → Apps*.
+
+> The installer is built with Inno Setup (see
+> [Build the Windows installer](#-build-the-windows-installer)). Scan reports are written to
+> `output\` inside the installation directory.
+
+#### Option B — portable zip
+
+Download `LAN-Scanner-<version>-portable.zip`, extract it anywhere and run
+`lan-scanner\lan-scanner.exe`.
+
+#### Option C — run from source
 
 ```bash
 # 1) Clone the repository
@@ -91,7 +113,12 @@ the environment variable or config value.
 lan-scanner/
 ├── tui.py                      # TUI entry / PyInstaller build target
 ├── run.py                      # legacy interactive entry (source-run fallback)
-├── build.py                    # one-command packaging (PyInstaller onedir)
+├── build.py                    # one-command exe packaging (PyInstaller onedir)
+├── build_installer.py          # installer + portable zip + checksums (Inno Setup)
+├── installer/
+│   └── lan-scanner.iss         # Inno Setup script (Chinese / English wizard)
+├── assets/
+│   └── lan-scanner.ico         # app / installer icon
 ├── requirements.txt            # dependency list
 ├── AGENTS.md                   # architecture, conventions, dev guide (authoritative)
 ├── README.md                   # this document (bilingual)
@@ -114,37 +141,87 @@ lan-scanner/
 ├── tools/
 │   ├── audit_oui.py            # audit built-in OUI data against the IEEE registry
 │   ├── build_oui_corrections.py# regenerate the OUI correction table
-│   └── benchmark.py            # performance benchmark
-├── tests/                      # pytest (headless TUI, log isolation, i18n)
+│   ├── benchmark.py            # performance benchmark
+│   └── check_pyinstaller_hidden_imports.py  # CI: hidden-import sync check
+├── tests/                      # pytest (headless TUI, log isolation, i18n, packaging)
 ├── docs/
 │   ├── architecture.md         # architecture & design notes
 │   └── development.md          # dev / test / build / troubleshooting
+├── .github/
+│   ├── actions/setup-inno-setup/  # composite action: install Inno Setup on CI
+│   └── workflows/              # ci.yml (checks + packaging) and release.yml
 └── output/                     # default export directory
 ```
 
 ### 🧪 Tests
 
 ```bash
-pytest tests -q
-pytest tests/test_i18n.py -v         # i18n regression
-pytest tests/test_tui_logging.py -v  # TUI log isolation regression
+python -m pytest tests -q
+python -m pytest tests/test_i18n.py -v         # i18n regression
+python -m pytest tests/test_tui_logging.py -v  # TUI log isolation regression
+python tools/check_pyinstaller_hidden_imports.py  # packaging consistency
 ```
 
 TUI tests auto-skip when `textual` is not installed. `tests/conftest.py` pins the test language
 to `zh` so assertions stay deterministic; use `set_language()` / `reset_language()` in i18n tests
-to exercise both languages.
+to exercise both languages. The same checks run in GitHub Actions (`.github/workflows/ci.yml`).
 
-### 📦 Build a standalone exe
+### 📦 Build the Windows installer
+
+Prerequisites: Python 3.12, `pip install -r requirements-dev.txt` (includes PyInstaller), and
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6.5+ / 7. `build_installer.py` locates `ISCC.exe`
+through `--iscc`, the `INNO_SETUP_DIR` environment variable, `PATH`, the uninstall registry, or
+the default Program Files location.
 
 ```bash
-pip install pyinstaller
+# 1) exe only (PyInstaller onedir)
 python build.py
 # → dist/lan-scanner/lan-scanner.exe
+
+# 2) installer + portable zip + checksums (reuses dist/ when present)
+python build_installer.py --skip-build
+
+# or: build the exe only if it is missing, then package everything
+python build_installer.py
+
+# force a fresh exe build before packaging
+python build_installer.py --rebuild
+
+# custom Inno Setup location (e.g. this repo's dev machine)
+python build_installer.py --skip-build --iscc "D:\Inno Setup 7"
 ```
+
+| Output | Description |
+|--------|-------------|
+| `dist/installer/LAN-Scanner-<version>-Setup.exe` | Windows installer (Chinese / English wizard) |
+| `dist/LAN-Scanner-<version>-portable.zip` | Portable build |
+| `dist/SHA256SUMS.txt` | SHA-256 checksums for the two files above |
+
+The version comes from `src/__init__.py`; the installer script lives in
+`installer/lan-scanner.iss`. The wizard defaults to a per-user install (no UAC), can switch to
+all users, and creates Start-menu / optional desktop shortcuts.
 
 > `lan-scanner.spec` is generated automatically by PyInstaller on every `build.py` run
 > (the build never reads it back); the old `setup.py` was removed. `build.py` is the only
-> supported packaging path.
+> supported exe packaging path.
+
+### 🤖 CI and releases
+
+- **`ci.yml`** runs on every push / pull request: ruff syntax check, PyInstaller hidden-import
+  consistency, and the full pytest suite. Pushes to `main` additionally build the exe + installer
+  and upload them as Actions artifacts.
+- **`release.yml`** runs when a `v*` tag is pushed: it verifies the tag matches
+  `src/__init__.py`, runs the tests, builds the installer, and publishes a GitHub Release with
+  `LAN-Scanner-<version>-Setup.exe`, the portable zip and `SHA256SUMS.txt`.
+
+Publish a release:
+
+```bash
+# 1) bump __version__ in src/__init__.py and update README / CHANGELOG
+# 2) commit, tag and push
+git tag v1.1.1
+git push origin v1.1.1
+```
 
 ### 🛡️ TUI log isolation
 
@@ -180,7 +257,7 @@ At runtime, `config/mac_vendor.db` takes precedence over the embedded table.
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.0
+🌐 LAN Scanner v1.1.1
    LAN device discovery tool
    Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan
 ====================================================================================
@@ -217,14 +294,15 @@ Released under the [MIT License](LICENSE) — Copyright (c) 2026 Yuyuan (Yuyuano
 
 ### 👥 Contributing
 
-Issues and pull requests are welcome. Please run `pytest tests -q` before opening a PR and keep
-the TUI log-isolation regression green.
+Issues and pull requests are welcome. Before opening a PR, run `python -m pytest tests -q` and
+`python tools/check_pyinstaller_hidden_imports.py`, and keep the TUI log-isolation regression
+green. CI enforces the same checks.
 
 ### 📧 Contact
 
 - Author: 小特 (Yuyuan / Yuyuano)
 - Repository: https://github.com/Yuyuano/lan-scanner
-- First release: 2026-06-16 · v1.1.0: 2026-12-02
+- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06
 
 ---
 
@@ -247,9 +325,29 @@ LAN Scanner 是一款局域网设备探测工具，同时提供 **Textual 全屏
 | 跨网段扫描 | ✅ | 自动发现所有本地网段；大网段确认后强制全扫描 |
 | 报告生成 | ✅ | CSV / JSON / HTML / Markdown，已做转义防注入 |
 | 国际化（i18n） | ✅ | 自动识别系统界面语言，支持环境变量 / 配置 / CLI 切换 |
-| 一键打包 | ✅ | `python build.py` → `dist/lan-scanner/lan-scanner.exe`（onedir） |
+| Windows 安装包 | ✅ | Inno Setup 7 向导（中 / 英），支持当前用户或所有用户安装、开始菜单快捷方式、可选桌面图标、卸载入口 |
+| CI / 发布 | ✅ | GitHub Actions：代码检查、打包一致性、测试；打标签发版时自动附带安装包、便携版与校验和 |
+| 一键打包 | ✅ | `python build.py` → `dist/lan-scanner/lan-scanner.exe`（onedir）；`python build_installer.py` → Setup.exe |
 
 ### 🖥️ 安装与运行
+
+#### 方式 A — Windows 安装包（推荐）
+
+1. 从 [最新 Release](https://github.com/Yuyuano/lan-scanner/releases/latest) 下载
+   `LAN-Scanner-<版本>-Setup.exe`；
+2. 运行安装包：默认**仅当前用户**安装（无需管理员），也可在向导中改为所有用户；
+   安装向导会创建开始菜单快捷方式，并可勾选桌面图标；
+3. 从开始菜单启动 **LAN Scanner**；在「设置 → 应用」中卸载。
+
+> 安装包由 Inno Setup 构建（见 [构建 Windows 安装包](#-构建-windows-安装包)）。扫描结果导出到
+> 安装目录下的 `output\`。
+
+#### 方式 B — 便携版 zip
+
+下载 `LAN-Scanner-<版本>-portable.zip`，解压到任意目录后运行
+`lan-scanner\lan-scanner.exe`。
+
+#### 方式 C — 源码运行
 
 ```bash
 # 1) 克隆仓库
@@ -308,7 +406,12 @@ TUI 快捷键：`s` 扫描选中网段、`a` 扫描全部网段、`e` 导出、`
 lan-scanner/
 ├── tui.py                      # TUI 入口 / PyInstaller 打包入口
 ├── run.py                      # 旧版交互式入口（源码运行兜底）
-├── build.py                    # 一键打包（PyInstaller onedir）
+├── build.py                    # 一键打包 exe（PyInstaller onedir）
+├── build_installer.py          # 安装包 + 便携版 zip + 校验和（Inno Setup）
+├── installer/
+│   └── lan-scanner.iss         # Inno Setup 脚本（中 / 英安装向导）
+├── assets/
+│   └── lan-scanner.ico         # 应用 / 安装包图标
 ├── requirements.txt            # 依赖清单
 ├── AGENTS.md                   # 架构、约定与开发指引（权威）
 ├── README.md                   # 项目说明（中英双语）
@@ -331,35 +434,84 @@ lan-scanner/
 ├── tools/
 │   ├── audit_oui.py            # 对照 IEEE 注册表审计内置 OUI
 │   ├── build_oui_corrections.py# 生成 OUI 修正表
-│   └── benchmark.py            # 性能基准
-├── tests/                      # pytest（TUI 无头测试、日志隔离、i18n 回归）
+│   ├── benchmark.py            # 性能基准
+│   └── check_pyinstaller_hidden_imports.py  # CI：隐藏导入同步检查
+├── tests/                      # pytest（TUI 无头测试、日志隔离、i18n、打包回归）
 ├── docs/
 │   ├── architecture.md         # 架构说明
 │   └── development.md          # 开发 / 测试 / 打包 / 排障
+├── .github/
+│   ├── actions/setup-inno-setup/  # CI 中用来自动安装 Inno Setup 的复合 Action
+│   └── workflows/              # ci.yml（检查 + 打包）与 release.yml
 └── output/                     # 默认导出目录
 ```
 
 ### 🧪 测试
 
 ```bash
-pytest tests -q
-pytest tests/test_i18n.py -v         # i18n 回归
-pytest tests/test_tui_logging.py -v  # TUI 日志隔离回归
+python -m pytest tests -q
+python -m pytest tests/test_i18n.py -v         # i18n 回归
+python -m pytest tests/test_tui_logging.py -v  # TUI 日志隔离回归
+python tools/check_pyinstaller_hidden_imports.py  # 打包一致性
 ```
 
 未安装 `textual` 时 TUI 测试会自动跳过。`tests/conftest.py` 将测试默认语言固定为 `zh`，
 保证断言稳定；i18n 测试可用 `set_language()` / `reset_language()` 覆盖中英两种语言。
+同样的检查也会在 GitHub Actions（`.github/workflows/ci.yml`）中执行。
 
-### 📦 打包为 exe
+### 📦 构建 Windows 安装包
+
+前置条件：Python 3.12、`pip install -r requirements-dev.txt`（含 PyInstaller），以及
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6.5+ / 7。`build_installer.py` 会依次通过
+`--iscc` 参数、`INNO_SETUP_DIR` 环境变量、`PATH`、卸载注册表和默认 Program Files 目录
+定位 `ISCC.exe`。
 
 ```bash
-pip install pyinstaller
+# 1) 仅打包 exe（PyInstaller onedir）
 python build.py
-# 产物: dist/lan-scanner/lan-scanner.exe
+# → dist/lan-scanner/lan-scanner.exe
+
+# 2) 生成安装包 + 便携版 zip + 校验和（已有 dist/ 时直接复用）
+python build_installer.py --skip-build
+
+# 也可以：exe 不存在时才自动打包，然后生成全部产物
+python build_installer.py
+
+# 强制重新打包 exe 后再生成安装包
+python build_installer.py --rebuild
+
+# 指定 Inno Setup 位置（例如本仓库开发机上的 D:\Inno Setup 7）
+python build_installer.py --skip-build --iscc "D:\Inno Setup 7"
 ```
 
+| 产物 | 说明 |
+|------|------|
+| `dist/installer/LAN-Scanner-<版本>-Setup.exe` | Windows 安装包（中 / 英向导） |
+| `dist/LAN-Scanner-<版本>-portable.zip` | 免安装便携版 |
+| `dist/SHA256SUMS.txt` | 上面两个文件的 SHA-256 校验和 |
+
+版本号读取自 `src/__init__.py`，安装脚本位于 `installer/lan-scanner.iss`。安装向导默认
+按当前用户安装（不弹 UAC），可切换为所有用户，并创建开始菜单 / 可选桌面快捷方式。
+
 > `lan-scanner.spec` 由 PyInstaller 在 `build.py` 打包时按参数自动生成
-> （打包流程不反向读取它）；旧的 `setup.py` 已移除。唯一打包路径是 `build.py`。
+> （打包流程不反向读取它）；旧的 `setup.py` 已移除。唯一 exe 打包路径是 `build.py`。
+
+### 🤖 CI 与发布
+
+- **`ci.yml`**：每次 push / PR 运行 ruff 语法检查、PyInstaller 隐藏导入一致性检查和完整
+  pytest；push 到 `main` 时额外构建 exe + 安装包，并作为 Actions artifact 上传。
+- **`release.yml`**：推送 `v*` 标签时运行，先校验标签与 `src/__init__.py` 版本一致，再跑测试、
+  构建安装包，最后创建 GitHub Release，附带 `LAN-Scanner-<版本>-Setup.exe`、便携版 zip 与
+  `SHA256SUMS.txt`。
+
+发布新版本：
+
+```bash
+# 1) 修改 src/__init__.py 的 __version__，同步 README / CHANGELOG
+# 2) 提交后打标签并推送
+git tag v1.1.1
+git push origin v1.1.1
+```
 
 ### 🛡️ TUI 日志隔离
 
@@ -393,7 +545,7 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.0
+🌐 LAN Scanner v1.1.1
    局域网设备探测工具
    支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描
 ====================================================================================
@@ -430,11 +582,12 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ### 👥 贡献
 
-欢迎提交 Issue 和 Pull Request！提交 PR 前请先运行 `pytest tests -q`，
-并保持 TUI 日志隔离回归测试为绿。
+欢迎提交 Issue 和 Pull Request！提交 PR 前请先运行 `python -m pytest tests -q` 与
+`python tools/check_pyinstaller_hidden_imports.py`，并保持 TUI 日志隔离回归测试为绿；
+CI 会执行同样的检查。
 
 ### 📧 联系
 
 - 作者：小特（Yuyuan / Yuyuano）
 - 仓库：https://github.com/Yuyuano/lan-scanner
-- 首次发布：2026-06-16 · v1.1.0：2026-12-02
+- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06

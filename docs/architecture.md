@@ -159,10 +159,20 @@ row = {'vendor': localize_value(device['vendor']),
 
 ## 8. 打包
 
-唯一打包路径是 `python build.py`（PyInstaller `--onedir`），产物为
-`dist/lan-scanner/lan-scanner.exe`。`lan-scanner.spec` 由 PyInstaller 在每次
-打包时自动生成（流程不反向读取），旧式 `setup.py` 已移除。新增 `src/`
-子模块时需同步 `build.py` 的 `--hidden-import` 列表。
+打包分两段，版本号唯一来源是 `src/__init__.py` 的 `__version__`：
+
+1. `python build.py`：PyInstaller `--onedir` 产物 `dist/lan-scanner/lan-scanner.exe`，
+   图标来自 `assets/lan-scanner.ico`。`lan-scanner.spec` 由 PyInstaller 在每次打包时
+   自动生成（流程不反向读取），旧式 `setup.py` 已移除。
+2. `python build_installer.py`：调用 Inno Setup 编译 `installer/lan-scanner.iss`，
+   输出 `dist/installer/LAN-Scanner-<version>-Setup.exe`，并生成便携版 zip 与
+   `SHA256SUMS.txt`。安装脚本默认当前用户安装（可选所有用户），中英双语向导，
+   安装目录含 README / LICENSE，`output\` 授予普通用户写权限。
+
+新增 `src/` 子模块时需同步 `build.py` 的 `--hidden-import` 列表；CI 通过
+`tools/check_pyinstaller_hidden_imports.py` 强制检查。`.github/workflows/ci.yml`
+负责日常检查与打包产物上传，`release.yml` 在 `v*` 标签时校验版本、构建并创建
+GitHub Release。
 
 ## 9. 测试
 

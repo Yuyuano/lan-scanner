@@ -28,6 +28,7 @@ _force_utf8_console()
 configure_language('auto')
 
 DIST = ROOT / "dist" / "lan-scanner"
+ICON = ROOT / "assets" / "lan-scanner.ico"
 
 # ============================================================
 #  PyInstaller 参数
@@ -39,6 +40,8 @@ PYINSTALLER_ARGS = [
     # 输出模式
     "--onedir",
     "--name", "lan-scanner",
+    # 应用图标（exe / 快捷方式 / 安装包 / 卸载入口共用）
+    "--icon", str(ICON),
     "--distpath", str(ROOT / "dist"),
     "--workpath", str(ROOT / "build"),
     "--specpath", str(ROOT),
@@ -59,6 +62,7 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "yaml",
     "--hidden-import", "sqlalchemy",
     "--hidden-import", "sqlalchemy.ext.declarative",
+    "--hidden-import", "src.main",
     "--hidden-import", "src.scanner",
     "--hidden-import", "src.scanner.ping_scanner",
     "--hidden-import", "src.scanner.port_scanner",
@@ -122,8 +126,14 @@ def main():
         )
         print(t("✅ PyInstaller 安装完成\n", "✅ PyInstaller installed\n"))
 
+    # 检查图标资源
+    if not ICON.exists():
+        print(t(f"\n❌ 缺少图标文件: {ICON}", f"\n❌ Icon file not found: {ICON}"))
+        sys.exit(1)
+
     # 打包
     print(t("📦 开始打包...\n", "📦 Building...\n"))
+    sys.stdout.flush()
     try:
         subprocess.check_call(
             [sys.executable, "-m", "PyInstaller"] + PYINSTALLER_ARGS,

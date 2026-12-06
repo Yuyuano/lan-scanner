@@ -3,17 +3,21 @@
 ## 1. 环境准备
 
 - Python 3.12（打包产物中的 `python312.dll` 对应 3.12）
+- 构建 Windows 安装包还需要 Inno Setup 6.5+ / 7（本地开发机安装在 `D:\Inno Setup 7`）
 - 建议使用项目内 `.venv`：
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows
-pip install -r requirements.txt
+pip install -r requirements.txt          # 完整依赖（含历史可选项）
+# 或只装开发 / 测试 / 打包所需
+pip install -r requirements-dev.txt
 ```
 
 > `requirements.txt` 保留了历史可选的网络/数据库/可视化依赖；CLI 与 TUI
 > 实际只用 `pyyaml`、`textual`（以及预留 `database/` 模块所需的
-> `sqlalchemy`）。只做扫描/打包时安装这三项即可。
+> `sqlalchemy`）。只做扫描/打包时安装 `requirements-dev.txt` 即可，CI 也是
+> 用这份精简依赖（避免在 CI 上源码编译 `netifaces` 等非必需包）。
 >
 > 若移动过 Python 安装位置导致 `.venv\Scripts\python.exe` 报
 > “No Python at ...”，修改 `.venv\pyvenv.cfg` 中的 `home` / `base-prefix`
@@ -110,15 +114,98 @@ pytest tests/test_tui_logging.py -v     # TUI 日志隔离回归
 
 ## 5. 打包
 
+### 5.1 打包 exe
+
 ```bash
-pip install -r requirements.txt pyinstaller
+pip install -r requirements-dev.txt
 python build.py
-# 产物：dist/lan-scanner/lan-scanner.exe
+# 产物：dist/lan-scanner/lan-scanner.exe（onedir，含 _internal/）
 ```
 
 `build.py` 会先强制 stdout/stderr 使用 UTF-8，避免中文 Windows 控制台
-（GBK）无法输出 emoji 而崩溃。新增 `src/` 子模块时要同步
-`--hidden-import`（参见 `AGENTS.md`）。
+（GBK）无法输出 emoji 而崩溃；图标来自 `assets/lan-scanner.ico`。新增 `src/`
+子模块时要同步 `--hidden-import`（参见 `AGENTS.md`），可用
+`python tools/check_pyinstaller_hidden_imports.py` 检查是否漏加。
+
+### 5.2 构建 Windows 安装包
+
+前置条件：已安装 Inno Setup 6.5+ / 7。`build_installer.py` 按以下顺序定位
+`ISCC.exe`：
+
+1. `--iscc PATH` 参数；
+2. 环境变量 `INNO_SETUP_DIR`（可指向安装目录）或 `INNO_SETUP_ISCC` / `ISCC`（指向 exe）；
+3. `PATH` 中的 `ISCC`；
+4. 卸载注册表项（Inno Setup 安装时写入的 `InstallLocation`）；
+5. `Program Files` / `Program Files (x86)` 下的 `Inno Setup*` 目录。
+
+```bash
+# 复用现有 dist/lan-scanner/，只生成安装包
+python build_installer.py --skip-build
+
+# exe 不存在时先自动执行 build.py，再生成全部产物
+python build_installer.py
+
+# 强制重新打包 exe
+python build_installer.py --rebuild
+
+# 本地 Inno Setup 装在非默认目录时
+python build_installer.py --skip-build --iscc "D:\Inno Setup 7"
+# 或（当前会话）
+$env:INNO_SETUP_DIR = 'D:\Inno Setup 7'
+```
+
+产物：
+
+| 路径 | 说明 |
+|------|------|
+| `dist/installer/LAN-Scanner-<版本>-Setup.exe` | 安装包（中 / 英向导，默认当前用户安装） |
+| `dist/LAN-Scanner-<版本>-portable.zip` | 便携版（zip 内为 `lan-scanner/` 目录，含 README 与 LICENSE） |
+| `dist/SHA256SUMS.txt` | 上述文件的 SHA-256 校验和 |
+
+其他参数：`--no-zip`（不生成便携版）、`--no-checksums`（不生成校验和）、
+`--version X.Y.Z`（覆盖版本号，默认读取 `src/__init__.py`）。
+
+安装脚本 `installer/lan-scanner.iss` 的要点：
+
+- `AppId` 固定为发布时生成的 GUID，**不要修改**，否则升级安装会变成另一个程序；
+- 默认 `PrivilegesRequired=lowest`（当前用户、无需管理员），
+  `PrivilegesRequiredOverridesAllowed=dialog commandline` 允许安装时切换为所有用户
+  或使用 `/ALLUSERS`；
+- `[Dirs]` 给 `{app}\output` 授予 `users-modify`，因此“所有用户”安装到
+  Program Files 后，普通用户仍可导出扫描结果；
+- 安装目录附带 `README.md` 与 `LICENSE.txt`，并在许可协议页显示 LICENSE；
+- 卸载时仅删除空的 `output\`，用户导出的报告会保留。
+
+手动调试脚本（不推荐，版本号需自己传）：
+
+```powershell
+& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.1 /DAppVersionNumeric=1.1.1.0 `
+  installer\lan-scanner.iss
+```
+
+验证安装包（静默安装到临时目录，检查文件 / 快捷方式 / 卸载入口，再静默卸载）：
+
+```powershell
+$setup = 'dist\installer\LAN-Scanner-1.1.1-Setup.exe'
+$target = 'D:\__lan_scanner_install_test'
+Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES',
+  '/NORESTART','/CURRENTUSER',"/DIR=$target" -Wait
+Test-Path "$target\lan-scanner.exe"                     # True
+Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LAN Scanner"
+Start-Process "$target\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+Test-Path $target                                        # False
+```
+
+### 5.3 打包相关排障
+
+| 现象 | 处理 |
+|------|------|
+| `未找到 Inno Setup 编译器 ISCC.exe` | 安装 Inno Setup，或 `--iscc "D:\Inno Setup 7"`，或设置 `INNO_SETUP_DIR` |
+| 安装包版本号仍是旧值 | 修改 `src/__init__.py` 的 `__version__` 后重新运行（不要只改 ISS） |
+| `--skip-build` 报找不到产物 | 先运行 `python build.py`，或去掉 `--skip-build` |
+| 中文安装界面缺失 | 确认 Inno Setup 的 `Languages\ChineseSimplified.isl` 存在；脚本会自动检测，缺失时回退英文 |
+| 打包后运行报 `ModuleNotFoundError` | 运行 `python tools/check_pyinstaller_hidden_imports.py`，把缺失模块补进 `build.py` 的 `--hidden-import` |
+| 安装后导出失败（所有用户安装） | 确认安装器创建的 `output\` 目录带有 Users:Modify 权限；或改用当前用户安装 |
 
 ## 6. 日志约定
 
@@ -178,3 +265,69 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 > `.gitignore` 覆盖虚拟环境、构建产物、缓存、日志与本地草稿；
 > 版本库中只应保留源码、配置、测试与文档。
+
+## 10. CI（GitHub Actions）
+
+工作流位于 `.github/workflows/`：
+
+| 文件 | 触发条件 | 内容 |
+|------|----------|------|
+| `ci.yml` | push / PR 到 `main`、手动触发 | `lint`：ruff 定向检查（E9/F63/F7/F82）+ PyInstaller 隐藏导入一致性；`test`：`pytest tests -q`；非 PR 事件额外执行 `package`：构建 exe + 安装包并上传 artifact |
+| `release.yml` | 推送 `v*` 标签 | 校验标签与 `src/__init__.py` 版本一致 → 跑测试/检查 → 构建 exe、安装包、便携版与校验和 → 创建 GitHub Release |
+
+`package` 与 `release` 都通过复合 Action `.github/actions/setup-inno-setup/` 下载并静默
+安装最新版 Inno Setup；安装完成后把 `INNO_SETUP_DIR` 写入环境变量，供
+`build_installer.py` 自动定位 `ISCC.exe`。
+
+CI 使用 `requirements-dev.txt` 而不是 `requirements.txt`：后者包含 scapy、pandas、
+matplotlib、netifaces 等历史可选项，其中 `netifaces` 没有 cp312 预编译 wheel，在
+CI 上会触发源码编译且并非运行/测试所需。精简依赖可显著缩短 CI 时间并避免这类失败。
+
+CI 与本地等价命令：
+
+```bash
+# ruff（与 CI 完全一致，--isolated 避免受本机配置影响）
+python -m ruff check --isolated --select E9,F63,F7,F82 .
+
+# 隐藏导入一致性
+python tools/check_pyinstaller_hidden_imports.py
+
+# 测试
+python -m pytest tests -q
+```
+
+`lint` 的 ruff 规则是有意收窄的：项目历史代码没有统一格式化，全量规则会产生大量
+无关告警；这里只拦截语法错误、未定义名称等会让 CI/打包直接失败的问题。
+
+## 11. 发布流程
+
+1. **确定版本号**：修改 `src/__init__.py` 的 `__version__`（例如 `1.2.0`），同步更新
+   `README.md` 顶部版本行与 `CHANGELOG.md`（新增对应小节）。
+2. **本地验证**（可选但推荐）：
+
+   ```bash
+   python -m pytest tests -q
+   python tools/check_pyinstaller_hidden_imports.py
+   python build_installer.py --rebuild
+   ```
+
+3. **提交并打标签**：
+
+   ```bash
+   git add -A
+   git commit -m "release: v1.2.0"
+   git tag v1.2.0
+   git push origin main
+   git push origin v1.2.0
+   ```
+
+4. **等待 Release 工作流**：在 Actions 中确认 `Release` 成功；若标签与
+   `__version__` 不一致，工作流会直接失败并提示先改版本号。
+5. **检查 Release 资产**：应包含
+   `LAN-Scanner-<版本>-Setup.exe`、`LAN-Scanner-<版本>-portable.zip`、
+   `SHA256SUMS.txt`。标签名包含 `-`（如 `v1.2.0-rc1`）时会自动标记为 prerelease。
+6. **失败重试**：修复问题后删除并重新推送标签（`git tag -d` + 远端删除），
+   或直接用 Actions 的 “Re-run jobs”。
+
+> 版本号必须与标签一致：安装包名称、Windows 版本资源与 Release 标题都取自
+> `src/__init__.py`；不要手工改 `installer/lan-scanner.iss` 里的版本。

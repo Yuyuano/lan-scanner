@@ -167,8 +167,15 @@ def mute_console_logging() -> dict:
         previous_enabled = logger_module.set_console_enabled(False)
 
         muted_handlers = []
+        seen_handlers = set()
         for target in iter_src_loggers():
             for handler in list(target.handlers):
+                # 同一个 handler 可能挂在多个 logger 上（如 pytest 的
+                # LogCaptureHandler）；只记录一次原始流，否则恢复时会把哑流
+                # 当成原始流写回，导致后续读取捕获内容失败
+                if id(handler) in seen_handlers:
+                    continue
+                seen_handlers.add(id(handler))
                 # 保留文件输出与 TUI 桥接 handler
                 if isinstance(handler, (TUILogHandler, logging.FileHandler)):
                     continue

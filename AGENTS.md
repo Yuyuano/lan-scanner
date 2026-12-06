@@ -3,8 +3,11 @@
 ## Build / Test / Lint
 
 ```bash
-# Install dependencies
+# Install dependencies (full, includes historical optional packages)
 pip install -r requirements.txt
+
+# Minimal dev / test / packaging dependencies (used by CI)
+pip install -r requirements-dev.txt
 
 # Run TUI (graphical terminal interface)
 python tui.py
@@ -30,9 +33,23 @@ pytest tests/test_i18n.py -v
 # TUI logging-isolation regression (console log must never hit the terminal)
 pytest tests/test_tui_logging.py -v
 
+# Lint (same narrow rule set as CI: syntax errors / undefined names only)
+python -m ruff check --isolated --select E9,F63,F7,F82 .
+
+# Packaging consistency (build.py --hidden-import must cover every src/ module)
+python tools/check_pyinstaller_hidden_imports.py
+pytest tests/test_packaging.py -v
+
 # Build standalone exe (onedir folder, TUI entry)
 python build.py
 # → dist/lan-scanner/lan-scanner.exe
+
+# Build Windows installer + portable zip + checksums (needs Inno Setup 6.5+/7)
+python build_installer.py --skip-build
+# → dist/installer/LAN-Scanner-<version>-Setup.exe
+# → dist/LAN-Scanner-<version>-portable.zip
+# → dist/SHA256SUMS.txt
+# Inno Setup is auto-detected; pass --iscc "D:\Inno Setup 7" or set INNO_SETUP_DIR if needed.
 ```
 
 ## Architecture
@@ -40,6 +57,13 @@ python build.py
 ```
 tui.py                     # TUI entry (Textual app; PyInstaller build target)
 run.py                     # legacy interactive prompts entry (source-run fallback)
+build.py                   # PyInstaller onedir packaging (app icon + hidden imports)
+build_installer.py         # Inno Setup installer + portable zip + SHA256SUMS builder
+installer/lan-scanner.iss  # Inno Setup script (zh/en wizard, per-user/all-users)
+assets/lan-scanner.ico     # app / installer icon
+.github/workflows/ci.yml   # CI: ruff, hidden-import check, tests, package artifacts
+.github/workflows/release.yml  # tag v*: verify version, test, build, publish Release
+.github/actions/setup-inno-setup/  # composite action: install Inno Setup on CI
 src/main.py                # argparse CLI entry
 src/tui/app.py             # Textual App: screens, CSS, key bindings, modals
 src/tui/worker.py          # TUI background orchestration: env collection, scan threads, phase labels
@@ -63,8 +87,9 @@ src/database/db_manager.py # SQLAlchemy ORM (Device, ScanHistory, AlertRule, etc
 src/database/models.py     # SQLAlchemy model definitions
 tools/audit_oui.py         # audit embedded OUI data against IEEE oui.csv
 tools/build_oui_corrections.py  # regenerate src/analyzer/oui_corrections.py
+tools/check_pyinstaller_hidden_imports.py  # CI: build.py hidden imports ↔ src/ module sync
 docs/architecture.md       # architecture + TUI log isolation design
-docs/development.md        # setup / tests / build / troubleshooting
+docs/development.md        # setup / tests / build / packaging / CI / release / troubleshooting
 ```
 
 **Data flow:** `NetworkScanner.scan_network(on_progress)` → `PingScanner.scan_hosts()` (batch, native ICMP on Windows) → **one** `get_arp_table()` call → `PortScanner.scan_many()` (single pool) → `resolve_hostnames()` (bounded) → `MacAnalyzer.get_vendor()` → `DeviceAnalyzer.get_type()` → list of dicts → optional `Exporter.to_*()`. The optional `on_progress(phase, done, total)` callback feeds TUI/CLI progress display; phase ∈ ping/arp/ports/hostname/analyze.
@@ -78,14 +103,23 @@ docs/development.md        # setup / tests / build / troubleshooting
 | `config/config.yaml` | Scanner settings (threads, timeouts, ports) and the top-level `language` key (`auto`/`zh`/`en`) |
 | `config/mac_vendor.db` | Optional OUI database (IEEE `oui.csv` or `AABBCC<TAB>vendor`); overrides embedded data when present |
 | `src/utils/i18n.py` | Bilingual support: system-language detection, `t(zh, en, **kwargs)`, `localize_value()`, `set_language()` / `reset_language()` |
-| `requirements.txt` | Dependency list; runtime actually needs `pyyaml` + `textual` (+ `sqlalchemy` for the reserved `database/` layer) |
-| `build.py` | Self-contained PyInstaller packager (also forces UTF-8 console output) |
+| `requirements.txt` | Full dependency list; runtime actually needs `pyyaml` + `textual` (+ `sqlalchemy` for the reserved `database/` layer) |
+| `requirements-dev.txt` | Minimal dev / test / packaging dependencies; CI installs this instead of the full list (no netifaces source build) |
+| `build.py` | Self-contained PyInstaller packager (app icon, hidden imports, forces UTF-8 console output) |
+| `build_installer.py` | Builds the Inno Setup installer, portable zip and `SHA256SUMS.txt`; reads the version from `src/__init__.py` |
+| `installer/lan-scanner.iss` | Inno Setup script: zh/en wizard, per-user/all-users install, shortcuts, uninstall entry |
+| `assets/lan-scanner.ico` | App / installer icon (also used by `build.py`) |
+| `.github/workflows/ci.yml` | CI: ruff, hidden-import sync, pytest; builds installer artifacts on non-PR runs |
+| `.github/workflows/release.yml` | Tag `v*` release: verify tag == `__version__`, test, build, publish Release assets |
+| `.github/actions/setup-inno-setup/action.yml` | Composite action that downloads/installs Inno Setup on CI runners |
 | `tools/audit_oui.py` | Compare embedded OUI data with IEEE registry |
 | `tools/build_oui_corrections.py` | Regenerate the IEEE correction table |
+| `tools/check_pyinstaller_hidden_imports.py` | CI guard: `build.py --hidden-import` must cover every `src/` module and contain no stale entries |
 | `lan-scanner.spec` | Auto-generated by PyInstaller on each `build.py` run (not read back) |
-| `docs/` | `architecture.md` (design) and `development.md` (setup/test/build/troubleshooting) |
+| `docs/` | `architecture.md` (design) and `development.md` (setup/test/build/packaging/CI/release/troubleshooting) |
 | `tests/test_i18n.py` | Regression: language detection, env/config/`--lang` priority, `t()` and `localize_value()` |
 | `tests/test_tui_logging.py` | Regression: no console log may reach the terminal while TUI runs |
+| `tests/test_packaging.py` | Regression: hidden imports stay in sync; installer version strings are four-part numeric |
 | `output/` | Default export directory (auto-created) |
 | `dist/` | PyInstaller build output |
 | `build/` | PyInstaller temp files (removed during cleanup; regenerated by `build.py`) |
@@ -110,7 +144,8 @@ docs/development.md        # setup / tests / build / troubleshooting
 - **OUI data:** `vendor_db.py` is an ordered tuple so duplicate prefixes stay visible; `mac_analyzer` builds the index with first-declaration-wins, applies IEEE corrections, then explicit overrides. `config/mac_vendor.db` takes precedence at runtime. Regenerate corrections with `python tools/build_oui_corrections.py --oui-csv oui.csv`; audit with `tools/audit_oui.py`.
 - **Do not reintroduce per-host `arp` lookups:** `scan_network` reads the ARP table once and shares the map; `get_mac_address(ip)` is only for single-host callers.
 - **database/ module** exists but is **not used by the CLI path**. It was the persistence layer for the deleted REST API. It may be revived for future history features, so don't delete it.
-- **PyInstaller hidden imports** in `build.py` must be kept in sync with any new `src/` submodules. If you add a new module under `src/`, add it to the `--hidden-import` list. Textual is bundled with `--collect-all textual`.
+- **PyInstaller hidden imports** in `build.py` must be kept in sync with any new `src/` submodules. If you add a new module under `src/`, add it to the `--hidden-import` list. Textual is bundled with `--collect-all textual`. CI enforces this via `tools/check_pyinstaller_hidden_imports.py` (also covered by `tests/test_packaging.py`); run it locally after adding/removing modules.
+- **Packaging & releases:** `build.py` produces the onedir exe; `build_installer.py` produces the installer, portable zip and checksums. The single version source is `src/__init__.py` — the tag (`vX.Y.Z`) must equal it, otherwise `release.yml` fails. Never hand-edit the version in `installer/lan-scanner.iss`; it is passed via `/DAppVersion` by `build_installer.py`. Inno Setup is auto-detected (`--iscc` / `INNO_SETUP_DIR` / registry / Program Files), so the same command works on this dev machine (`D:\Inno Setup 7`) and on CI. Keep `.github/actions/setup-inno-setup/` and the `build_installer.py` detection order in sync when changing how Inno Setup is installed.
 - **`tui.py`** is the PyInstaller entry point (Textual TUI; packaged onedir into `dist/lan-scanner/`). `run.py` has legacy interactive prompts (scan mode + export format) and stays as the source-run fallback. `src/main.py` is for scripted/automated use with argparse — no prompts.
 - **TUI threading:** all scan work runs in Textual thread workers; every UI update from scan threads must go through `app.call_from_thread`. Scanner-level logs reach the TUI log pane via `src/tui/log_bridge.py` handlers (the named loggers have `propagate=False`, so the handler must be attached per-logger; `ensure_tui_log_handler()` re-attaches before each scan to cover late-imported modules).
 - **TUI console isolation (do not regress):** `tui.py` closes the global console gate before importing/constructing the app, and `LanScannerApp.__init__` mutes before loading config. `mute_console_logging()` (ref-counted) swaps streams to a null stream and replaces `logging.lastResort` with `NullHandler`, so warnings from handler-less loggers cannot hit stderr either. Keep `tests/test_tui_logging.py` green; it asserts zero writes to the shared console stream during a scripted scan.

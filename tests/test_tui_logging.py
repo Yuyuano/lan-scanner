@@ -109,6 +109,29 @@ class TestConsoleMute:
             for handler in _console_handlers(logger)
         )
 
+    def test_shared_handler_is_restored(self, console_stream):
+        """同一个 handler 挂在多个 logger 上时，恢复后不得残留哑流
+
+        pytest 的 LogCaptureHandler 会同时挂到多个 logger；若静音时按
+        (handler, stream) 重复记录，恢复阶段会把哑流当成原始流写回。
+        """
+        shared = logging.StreamHandler(io.StringIO())
+        logger_a = setup_logger('src.tests.shared_handler.a')
+        logger_b = setup_logger('src.tests.shared_handler.b')
+        logger_a.addHandler(shared)
+        logger_b.addHandler(shared)
+        original = shared.stream
+        try:
+            token = log_bridge.mute_console_logging()
+            try:
+                assert shared.stream is log_bridge._NULL_STREAM
+            finally:
+                log_bridge.restore_console_logging(token)
+            assert shared.stream is original
+        finally:
+            logger_a.removeHandler(shared)
+            logger_b.removeHandler(shared)
+
     def test_mute_disables_last_resort(self, console_stream, monkeypatch):
         """无 handler 的第三方 logger 不得通过 lastResort 写 stderr"""
         stray = logging.getLogger('thirdparty.stray')
