@@ -37,14 +37,11 @@ runs:
           throw 'ISCC.exe was not found after installing Inno Setup.'
         }
 
-        # 运行器可能预装了旧版 Inno Setup；优先使用目录名中版本号最高的一份
+        # 运行器可能预装了旧版 Inno Setup；优先使用目录名中主版本号最高的一份
         $iscc = $candidates |
           Sort-Object {
-            if ((Split-Path (Split-Path $_ -Parent) -Leaf) -match '(\d+(?:\.\d+)*)') {
-              [version]$Matches[1]
-            } else {
-              [version]'0.0'
-            }
+            $match = [regex]::Match((Split-Path (Split-Path $_ -Parent) -Leaf), '\d+')
+            if ($match.Success) { [int]$match.Value } else { 0 }
           } -Descending |
           Select-Object -First 1
 
