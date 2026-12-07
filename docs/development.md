@@ -188,14 +188,14 @@ $env:INNO_SETUP_DIR = 'D:\Inno Setup 7'
 手动调试脚本（不推荐，版本号需自己传）：
 
 ```powershell
-& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.1 /DAppVersionNumeric=1.1.1.0 `
+& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.2 /DAppVersionNumeric=1.1.2.0 `
   installer\lan-scanner.iss
 ```
 
 验证安装包（静默安装到临时目录，检查文件 / 快捷方式 / 卸载入口，再静默卸载）：
 
 ```powershell
-$setup = 'dist\installer\LAN-Scanner-1.1.1-Setup.exe'
+$setup = 'dist\installer\LAN-Scanner-1.1.2-Setup.exe'
 $target = 'D:\__lan_scanner_install_test'
 Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES',
   '/NORESTART','/CURRENTUSER',"/DIR=$target" -Wait

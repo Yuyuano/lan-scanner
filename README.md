@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 [![CI](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml)
 
-**v1.1.1** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
+**v1.1.2** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
 
 ---
 
@@ -315,8 +315,8 @@ Publish a release:
 ```bash
 # 1) bump __version__ in src/__init__.py and update README / CHANGELOG
 # 2) commit, tag and push
-git tag v1.1.1
-git push origin v1.1.1
+git tag v1.1.2
+git push origin v1.1.2
 ```
 
 ### 🛡️ TUI log isolation
@@ -353,7 +353,7 @@ At runtime, `config/mac_vendor.db` takes precedence over the embedded table.
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.1
+🌐 LAN Scanner v1.1.2
    LAN device discovery tool
    Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan
 ====================================================================================
@@ -398,7 +398,7 @@ green. CI enforces the same checks.
 
 - Author: 小特 (Yuyuan / Yuyuano)
 - Repository: https://github.com/Yuyuano/lan-scanner
-- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06
+- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06 · v1.1.2: 2026-12-07
 
 ---
 
@@ -704,8 +704,8 @@ python build_macos.py --skip-build --no-sign
 ```bash
 # 1) 修改 src/__init__.py 的 __version__，同步 README / CHANGELOG
 # 2) 提交后打标签并推送
-git tag v1.1.1
-git push origin v1.1.1
+git tag v1.1.2
+git push origin v1.1.2
 ```
 
 ### 🛡️ TUI 日志隔离
@@ -740,7 +740,7 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.1
+🌐 LAN Scanner v1.1.2
    局域网设备探测工具
    支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描
 ====================================================================================
@@ -785,4 +785,4 @@ CI 会执行同样的检查。
 
 - 作者：小特（Yuyuan / Yuyuano）
 - 仓库：https://github.com/Yuyuano/lan-scanner
-- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06
+- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06 · v1.1.2：2026-12-07

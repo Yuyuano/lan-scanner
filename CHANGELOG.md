@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased — Linux / macOS 适配与安装包
+## v1.1.2 — 2026-12-07 — Linux / macOS 适配与安装包
 
 ### 新增：Linux 安装包（AppImage + tar.gz）
 

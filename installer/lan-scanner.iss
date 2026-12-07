@@ -5,7 +5,7 @@
 ; src/__init__.py 的 __version__ 并传入 /DAppVersion 与 /DAppVersionNumeric。
 ;
 ; 手动编译（不推荐，仅用于调试脚本）：
-;   "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.1 /DAppVersionNumeric=1.1.1.0 installer\lan-scanner.iss
+;   "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.2 /DAppVersionNumeric=1.1.2.0 installer\lan-scanner.iss
 ;
 ; 依赖：dist\lan-scanner\ 已由 python build.py 生成。
 ; ============================================================================
