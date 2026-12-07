@@ -168,6 +168,12 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Flatten nested artifact directories
+        # upload-artifact 会保留 dist/ 下的子目录（如 installer/Setup.exe），
+        # 这里统一摊平，确保最后的 release-assets/* 能匹配到所有文件
+        run: |
+          find release-assets -mindepth 2 -type f -exec mv -t release-assets {} +
+          find release-assets -mindepth 1 -type d -empty -delete
       - name: List release files
         run: ls -lh release-assets
       - name: Publish GitHub Release
