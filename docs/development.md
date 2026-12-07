@@ -130,8 +130,9 @@ python build.py
 `build.py` 在 Windows 上会先强制 stdout/stderr 使用 UTF-8，避免中文控制台
 （GBK）无法输出 emoji 而崩溃；`--icon` 只在 Windows 传入
 `assets/lan-scanner.ico`（Linux 图标由 AppImage 脚本携带，macOS 图标写入 `.app`
-的 Info.plist）。新增 `src/` 子模块时要同步 `--hidden-import`（参见
-`AGENTS.md`），可用 `python tools/check_pyinstaller_hidden_imports.py` 检查是否漏加。
+的 Info.plist）。新增 `src/` 子模块时要同步 `--hidden-import`（打包细则见
+`docs/agent-guides/packaging.md`），可用 `python tools/check_pyinstaller_hidden_imports.py`
+检查是否漏加。
 
 > PyInstaller 不支持交叉编译：Linux 包必须在 Linux 上构建，macOS `.app` 必须在
 > macOS 上构建。CI 已按平台拆分 job（见第 10 节）。

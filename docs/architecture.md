@@ -1,6 +1,7 @@
 # 架构说明
 
-本文描述 LAN Scanner 当前的实际结构（以 `AGENTS.md` 为权威约定）。
+本文描述 LAN Scanner 当前的实际结构。约定入口见 `AGENTS.md`，各模块细则见对应的
+`Agent.md` 与 `docs/agent-guides/`。
 
 ## 1. 入口
 

@@ -152,14 +152,18 @@ the environment variable or config value.
 lan-scanner/
 ├── tui.py                      # TUI entry / PyInstaller build target
 ├── run.py                      # legacy interactive entry (source-run fallback)
-├── build.py                    # one-command exe packaging (PyInstaller onedir)
-├── build_installer.py          # installer + portable zip + checksums (Inno Setup)
+├── build.py                    # shared PyInstaller onedir payload (all platforms)
+├── build_installer.py          # Windows installer + portable zip + checksums (Inno Setup)
+├── build_linux.py              # Linux AppImage + tar.gz + checksums
+├── build_macos.py              # macOS .app + zip + checksums
 ├── installer/
 │   └── lan-scanner.iss         # Inno Setup script (Chinese / English wizard)
 ├── assets/
-│   └── lan-scanner.ico         # app / installer icon
+│   ├── lan-scanner.ico         # Windows app / installer icon
+│   ├── lan-scanner.png         # Linux AppImage / desktop-entry icon
+│   └── lan-scanner.icns        # macOS .app icon
 ├── requirements.txt            # dependency list
-├── AGENTS.md                   # architecture, conventions, dev guide (authoritative)
+├── AGENTS.md                   # agent entry: commands, guardrails, context routing
 ├── README.md                   # this document (bilingual)
 ├── CHANGELOG.md                # change history
 ├── IMPROVEMENTS.md             # historical performance / security / MAC improvements
@@ -168,24 +172,27 @@ lan-scanner/
 │   └── config.yaml             # scanner, network, logging, export and language settings
 ├── src/
 │   ├── main.py                 # CLI entry (argparse, --lang)
-│   ├── tui/
+│   ├── tui/                    # Textual UI (+ Agent.md: threading/log isolation)
 │   │   ├── app.py              # Textual App: layout, modals, key bindings
 │   │   ├── worker.py           # background scan orchestration + phase labels
 │   │   └── log_bridge.py       # RichLog bridge + console log isolation
-│   ├── scanner/                # ping / ARP / port scanners + orchestration
-│   ├── analyzer/               # MAC vendor, device type, OS detection, OUI data
-│   ├── utils/                  # logger / network / mac / config / export / i18n
-│   │   └── i18n.py             # bilingual strings + system-language detection
-│   └── database/               # reserved SQLAlchemy persistence layer (not wired yet)
+│   ├── scanner/                # ping / ARP / port scanners + orchestration (+ Agent.md)
+│   ├── analyzer/               # MAC vendor, device type, OS detection, OUI data (+ Agent.md)
+│   ├── utils/                  # logger / network / mac / config / export / i18n / paths (+ Agent.md)
+│   │   ├── i18n.py             # bilingual strings + system-language detection
+│   │   └── paths.py            # per-user data/config dirs for read-only bundles
+│   └── database/               # reserved SQLAlchemy persistence layer (+ Agent.md)
 ├── tools/
 │   ├── audit_oui.py            # audit built-in OUI data against the IEEE registry
 │   ├── build_oui_corrections.py# regenerate the OUI correction table
 │   ├── benchmark.py            # performance benchmark
+│   ├── make_icons.py           # generate PNG / ICNS from the .ico
 │   └── check_pyinstaller_hidden_imports.py  # CI: hidden-import sync check
-├── tests/                      # pytest (headless TUI, log isolation, i18n, packaging)
+├── tests/                      # pytest (headless TUI, log isolation, i18n, packaging, platform)
 ├── docs/
 │   ├── architecture.md         # architecture & design notes
-│   └── development.md          # dev / test / build / troubleshooting
+│   ├── development.md          # dev / test / build / troubleshooting
+│   └── agent-guides/           # i18n.md / packaging.md / testing.md / ci-release.md
 ├── .github/
 │   ├── actions/setup-inno-setup/  # composite action: install Inno Setup on CI
 │   └── workflows/              # ci.yml (checks + packaging) and release.yml
@@ -549,7 +556,7 @@ lan-scanner/
 │   ├── lan-scanner.png         # Linux AppImage / 桌面入口图标
 │   └── lan-scanner.icns        # macOS .app 图标
 ├── requirements.txt            # 依赖清单
-├── AGENTS.md                   # 架构、约定与开发指引（权威）
+├── AGENTS.md                   # Agent 入口：命令、约束与上下文路由
 ├── README.md                   # 项目说明（中英双语）
 ├── CHANGELOG.md                # 变更记录
 ├── IMPROVEMENTS.md             # 历史改进说明（性能 / 安全 / MAC 匹配）
@@ -558,16 +565,16 @@ lan-scanner/
 │   └── config.yaml             # 扫描、网络、日志、导出与语言配置
 ├── src/
 │   ├── main.py                 # CLI 入口（argparse，含 --lang）
-│   ├── tui/
+│   ├── tui/                    # Textual 界面（+ Agent.md：线程 / 日志隔离）
 │   │   ├── app.py              # Textual App：布局、弹窗、快捷键
 │   │   ├── worker.py           # 后台扫描编排 + 阶段文案
 │   │   └── log_bridge.py       # 日志面板桥接 + 控制台日志隔离
-│   ├── scanner/                # ping / ARP / 端口扫描与总编排
-│   ├── analyzer/               # MAC 厂商、设备类型、OS 检测、OUI 数据
-│   ├── utils/                  # logger / 网络 / MAC / 配置 / 导出 / i18n / 用户目录
+│   ├── scanner/                # ping / ARP / 端口扫描与总编排（+ Agent.md）
+│   ├── analyzer/               # MAC 厂商、设备类型、OS 检测、OUI 数据（+ Agent.md）
+│   ├── utils/                  # logger / 网络 / MAC / 配置 / 导出 / i18n / 用户目录（+ Agent.md）
 │   │   ├── i18n.py             # 双语文案与系统语言识别
 │   │   └── paths.py            # 跨平台用户数据 / 配置目录（只读安装目录适配）
-│   └── database/               # 预留 SQLAlchemy 持久化层（暂未接入）
+│   └── database/               # 预留 SQLAlchemy 持久化层（+ Agent.md）
 ├── tools/
 │   ├── audit_oui.py            # 对照 IEEE 注册表审计内置 OUI
 │   ├── build_oui_corrections.py# 生成 OUI 修正表
@@ -577,7 +584,8 @@ lan-scanner/
 ├── tests/                      # pytest（TUI 无头测试、日志隔离、i18n、打包与平台解析回归）
 ├── docs/
 │   ├── architecture.md         # 架构说明
-│   └── development.md          # 开发 / 测试 / 打包 / 排障
+│   ├── development.md          # 开发 / 测试 / 打包 / 排障
+│   └── agent-guides/           # i18n.md / packaging.md / testing.md / ci-release.md
 ├── .github/
 │   ├── actions/setup-inno-setup/  # CI 中用来自动安装 Inno Setup 的复合 Action
 │   └── workflows/              # ci.yml（检查 + 打包）与 release.yml
