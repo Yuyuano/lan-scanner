@@ -39,6 +39,7 @@ from ..utils.config import find_config_file
 from ..utils.export import Exporter
 from ..utils.i18n import configure_language, localize_value, t
 from ..utils.network import parse_network
+from ..utils.paths import writable_base_dir
 from .log_bridge import (
     attach_tui_log_handler,
     detach_tui_log_handler,
@@ -648,9 +649,10 @@ class LanScannerApp(App):
             return
         export_cfg = self.config.get('export', {})
         out_dir = export_cfg.get('directory', './output')
-        out_path = Path(out_dir)
+        out_path = Path(out_dir).expanduser()
         if not out_path.is_absolute():
-            out_path = _resource_base() / out_dir
+            # Linux AppImage / macOS .app 的安装目录只读，相对路径落到用户数据目录
+            out_path = writable_base_dir(_resource_base()) / out_dir
 
         exporter = Exporter(output_dir=str(out_path))
         handlers = {

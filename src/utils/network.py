@@ -12,8 +12,10 @@ import locale
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from typing import Dict, Iterable, List, Optional, Union
@@ -86,6 +88,212 @@ def run_capture(cmd: List[str], timeout: float) -> tuple:
         timeout=timeout,
     )
     return result.returncode, _decode_output(result.stdout)
+
+
+def which_tool(name: str, *preferred: str) -> Optional[str]:
+    """
+    定位外部命令，优先使用平台固定路径
+
+    macOS ``.app`` 与 Linux AppImage 从桌面启动时 PATH 往往只有 ``/usr/bin``，
+    ``/sbin/ping``、``/usr/sbin/route`` 之类的工具可能找不到。这里先检查
+    固定路径，再回退到 PATH。
+
+    Args:
+        name: 命令名（用于回退查找）
+        preferred: 优先尝试的绝对路径
+
+    Returns:
+        Optional[str]: 可执行文件路径；找不到返回 None
+    """
+    for candidate in preferred:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which(name)
+
+
+# ping 常见位置：macOS 在 /sbin，Linux 发行版多在 /bin 或 /usr/bin
+_PING_PATHS = ('/sbin/ping', '/usr/sbin/ping', '/bin/ping', '/usr/bin/ping')
+# arp / route / traceroute 在 BSD 系通常位于 /usr/sbin
+_BSD_TOOL_PATHS = {
+    'arp': ('/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp'),
+    'route': ('/sbin/route', '/usr/sbin/route'),
+    'traceroute': ('/usr/sbin/traceroute', '/usr/bin/traceroute', '/bin/traceroute'),
+}
+
+
+def build_ping_command(ip: str, timeout: float) -> List[str]:
+    """
+    构造跨平台 ping 命令
+
+    参数差异集中在两处：
+    - Windows 使用 ``-n``（次数）/ ``-w``（毫秒超时）；
+    - Linux iputils 的 ``-W`` 单位是秒，macOS / BSD 的 ``-W`` 单位是毫秒。
+    同时使用 ``-n`` 避免反向解析拖慢批量扫描。
+
+    Args:
+        ip: 已校验的目标 IPv4 地址
+        timeout: 超时时间（秒）
+
+    Returns:
+        List[str]: 可直接交给 subprocess 的命令参数
+    """
+    if os.name == 'nt':
+        return ['ping', '-n', '1', '-w', str(max(1, int(timeout * 1000))), ip]
+
+    ping = which_tool('ping', *_PING_PATHS) or 'ping'
+    if sys.platform == 'darwin':
+        return [ping, '-n', '-c', '1', '-W', str(max(1, int(timeout * 1000))), ip]
+
+    return [ping, '-n', '-c', '1', '-W', str(max(1, int(timeout))), ip]
+
+
+def _netmask_to_prefix(mask: str) -> Optional[int]:
+    """
+    把子网掩码（点分十进制或 ``0xffffff00``）转换为前缀长度
+
+    Args:
+        mask: netmask 文本
+
+    Returns:
+        Optional[int]: 前缀长度；非法返回 None
+    """
+    try:
+        if mask.lower().startswith('0x'):
+            bits = int(mask, 16)
+            if bits < 0 or bits > 0xFFFFFFFF:
+                return None
+            return bin(bits).count('1')
+        return ipaddress.IPv4Network(f'0.0.0.0/{mask}').prefixlen
+    except (ValueError, TypeError):
+        return None
+
+
+# ifconfig 的 inet 行：macOS 用 netmask 0xffffff00，Linux 用 255.255.255.0，
+# 部分实现直接给 CIDR（inet 192.168.1.5/24）
+_IFCONFIG_INET_RE = re.compile(
+    r'inet\s+(?:addr:)?(\d{1,3}(?:\.\d{1,3}){3})'
+    r'(?:/(\d{1,2}))?'
+    r'(?:\s+netmask\s+(0x[0-9a-fA-F]+|\d{1,3}(?:\.\d{1,3}){3}))?'
+)
+
+
+def _networks_from_ifconfig(output: str) -> List[str]:
+    """
+    从 ifconfig 输出解析 IPv4 网段（Linux / macOS 通用）
+
+    Args:
+        output: ifconfig 文本
+
+    Returns:
+        List[str]: CIDR 网段列表（按出现顺序，未去重）
+    """
+    networks: List[str] = []
+    for line in output.splitlines():
+        match = _IFCONFIG_INET_RE.search(line)
+        if not match:
+            continue
+        ip, cidr, netmask = match.groups()
+        if ip.startswith('127.'):
+            continue
+        if cidr:
+            prefix = int(cidr)
+        elif netmask:
+            prefix = _netmask_to_prefix(netmask)
+        else:
+            prefix = None
+        if prefix is not None and 0 < prefix <= 32:
+            networks.append(f'{ip}/{prefix}')
+    return networks
+
+
+def gateway_from_netstat(output: str) -> Optional[str]:
+    """
+    从 ``netstat -rn`` 输出解析默认网关
+
+    兼容 Windows / Linux 的 ``0.0.0.0`` 行与 macOS 的 ``default`` 行。
+
+    Args:
+        output: netstat 文本
+
+    Returns:
+        Optional[str]: 网关 IPv4；没有默认路由返回 None
+    """
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if parts[0] not in ('0.0.0.0', 'default'):
+            continue
+        # Windows 的 netstat -rn 行是 “目的地址 掩码 网关 ...”：
+        # 0.0.0.0 0.0.0.0 192.168.1.1 ...，网关在第 3 列；
+        # Linux / macOS 的 default / 0.0.0.0 行网关在第 2 列。
+        candidate = parts[1]
+        if candidate == '0.0.0.0' and len(parts) >= 3:
+            candidate = parts[2]
+        try:
+            gateway = validate_ipv4(candidate)
+        except ValueError:
+            continue
+        if gateway != '0.0.0.0':
+            return gateway
+    return None
+
+
+def _gateway_windows(timeout: float) -> Optional[str]:
+    """Windows：netstat -rn 的 0.0.0.0 行"""
+    _, output = run_capture(['netstat', '-rn'], timeout)
+    return gateway_from_netstat(output)
+
+
+def _gateway_darwin(timeout: float) -> Optional[str]:
+    """macOS：route -n get default，回退 netstat -rn"""
+    route = which_tool('route', *_BSD_TOOL_PATHS['route'])
+    if route:
+        try:
+            _, output = run_capture([route, '-n', 'get', 'default'], timeout)
+            match = re.search(
+                r'gateway:\s*(\d{1,3}(?:\.\d{1,3}){3})', output
+            )
+            if match:
+                return validate_ipv4(match.group(1))
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    netstat = which_tool('netstat', '/usr/sbin/netstat', '/usr/bin/netstat')
+    if netstat:
+        _, output = run_capture([netstat, '-rn'], timeout)
+        return gateway_from_netstat(output)
+    return None
+
+
+def _gateway_linux(timeout: float) -> Optional[str]:
+    """Linux：ip route，回退 route -n / netstat -rn（精简系统可能没有 ip）"""
+    ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
+    if ip_tool:
+        try:
+            _, output = run_capture([ip_tool, 'route', 'show', 'default'], timeout)
+            match = re.search(r'default\s+via\s+(\d{1,3}(?:\.\d{1,3}){3})', output)
+            if match:
+                return validate_ipv4(match.group(1))
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    for name, preferred in (
+        ('route', ('/sbin/route', '/usr/sbin/route')),
+        ('netstat', ('/bin/netstat', '/usr/bin/netstat')),
+    ):
+        tool = which_tool(name, *preferred)
+        if not tool:
+            continue
+        try:
+            _, output = run_capture([tool, '-rn' if name == 'netstat' else '-n'], timeout)
+            gateway = gateway_from_netstat(output)
+            if gateway:
+                return gateway
+        except (subprocess.SubprocessError, OSError):
+            continue
+    return None
+
 
 
 def validate_ipv4(value: str) -> str:
@@ -248,29 +456,23 @@ def get_local_ip() -> str:
 
 def get_gateway(timeout: float = 10.0) -> str:
     """
-    获取默认网关
+    获取默认网关（Windows / Linux / macOS）
 
     Args:
         timeout: 命令超时时间
 
     Returns:
-        str: 网关IP
+        str: 网关IP；未找到返回“未知”
     """
     try:
         if os.name == 'nt':  # Windows
-            _, output = run_capture(['netstat', '-rn'], timeout)
-            for line in output.splitlines():
-                parts = line.split()
-                if len(parts) >= 3 and parts[0] == '0.0.0.0' and parts[1] == '0.0.0.0':
-                    try:
-                        return validate_ipv4(parts[2])
-                    except ValueError:
-                        return parts[2]
-        else:  # Linux/macOS
-            _, output = run_capture(['ip', 'route', 'show', 'default'], timeout)
-            match = re.search(r'via\s+(\d{1,3}(?:\.\d{1,3}){3})', output)
-            if match:
-                return match.group(1)
+            gateway = _gateway_windows(timeout)
+        elif sys.platform == 'darwin':  # macOS
+            gateway = _gateway_darwin(timeout)
+        else:  # Linux
+            gateway = _gateway_linux(timeout)
+        if gateway:
+            return gateway
     except (subprocess.SubprocessError, OSError) as e:
         logger.error(t("获取网关失败: %s", "Failed to get gateway: %s"), e)
     return "未知"
@@ -295,9 +497,64 @@ def _is_usable_host_ip(value: str) -> bool:
                 or ip.is_unspecified or ip == ipaddress.IPv4Address('255.255.255.255'))
 
 
+def _networks_windows(timeout: float) -> List[str]:
+    """从 ipconfig 输出解析网段（地址行 + 掩码行成对出现）"""
+    networks: List[str] = []
+    _, output = run_capture(['ipconfig'], timeout)
+    pending_ip: Optional[str] = None
+    for line in output.splitlines():
+        for addr in IPV4_RE.findall(line):
+            if _is_netmask(addr):
+                if pending_ip:
+                    prefix_len = ipaddress.IPv4Network(f'0.0.0.0/{addr}').prefixlen
+                    networks.append(f'{pending_ip}/{prefix_len}')
+                    pending_ip = None
+            elif _is_usable_host_ip(addr):
+                pending_ip = addr
+    return networks
+
+
+def _networks_linux(timeout: float) -> List[str]:
+    """Linux：优先 ip -4 addr，精简系统回退 ifconfig"""
+    ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
+    if ip_tool:
+        try:
+            _, output = run_capture([ip_tool, '-4', 'addr', 'show'], timeout)
+            networks = [
+                f'{match.group(1)}/{match.group(2)}'
+                for match in re.finditer(
+                    r'inet\s+(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})', output
+                )
+                if not match.group(1).startswith('127.')
+            ]
+            if networks:
+                return networks
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    ifconfig = which_tool(
+        'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
+    )
+    if ifconfig:
+        _, output = run_capture([ifconfig, '-a'], timeout)
+        return _networks_from_ifconfig(output)
+    return []
+
+
+def _networks_darwin(timeout: float) -> List[str]:
+    """macOS：ifconfig（没有 iproute2）"""
+    ifconfig = which_tool(
+        'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
+    )
+    if not ifconfig:
+        return []
+    _, output = run_capture([ifconfig, '-a'], timeout)
+    return _networks_from_ifconfig(output)
+
+
 def get_networks(refresh: bool = False) -> List[str]:
     """
-    获取本地所有网段（结果缓存，避免重复调用 ipconfig/ip）
+    获取本地所有网段（结果缓存，避免重复调用 ipconfig/ip/ifconfig）
 
     Args:
         refresh: 是否强制刷新缓存
@@ -312,26 +569,11 @@ def get_networks(refresh: bool = False) -> List[str]:
     networks: List[str] = []
     try:
         if os.name == 'nt':  # Windows
-            _, output = run_capture(['ipconfig'], 10)
-            pending_ip: Optional[str] = None
-            for line in output.splitlines():
-                for addr in IPV4_RE.findall(line):
-                    if _is_netmask(addr):
-                        if pending_ip:
-                            prefix_len = ipaddress.IPv4Network(f"0.0.0.0/{addr}").prefixlen
-                            networks.append(f"{pending_ip}/{prefix_len}")
-                            pending_ip = None
-                    elif _is_usable_host_ip(addr):
-                        pending_ip = addr
-        else:  # Linux/macOS
-            _, output = run_capture(['ip', '-4', 'addr', 'show'], 10)
-            for line in output.splitlines():
-                match = re.search(r'inet\s+(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})', line)
-                if not match:
-                    continue
-                ip, cidr = match.groups()
-                if not ip.startswith('127.'):
-                    networks.append(f"{ip}/{cidr}")
+            networks = _networks_windows(10)
+        elif sys.platform == 'darwin':  # macOS
+            networks = _networks_darwin(10)
+        else:  # Linux
+            networks = _networks_linux(10)
     except (subprocess.SubprocessError, OSError) as e:
         logger.error(t("获取网段失败: %s", "Failed to get local networks: %s"), e)
 
@@ -395,10 +637,20 @@ def get_arp_table(timeout: float = 10.0) -> Dict[str, str]:
     Returns:
         Dict[str, str]: IP -> MAC
     """
-    commands = [['arp', '-a']] if os.name == 'nt' else [
-        ['arp', '-an'],
-        ['ip', 'neigh', 'show'],
-    ]
+    if os.name == 'nt':
+        commands = [['arp', '-a']]
+    elif sys.platform == 'darwin':
+        # macOS 自带 /usr/sbin/arp（没有 iproute2）
+        arp = which_tool('arp', *_BSD_TOOL_PATHS['arp']) or 'arp'
+        commands = [[arp, '-an']]
+    else:
+        # Linux：优先 ip neigh（net-tools 可能未安装），回退 arp -an
+        ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
+        arp = which_tool('arp', '/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp') or 'arp'
+        commands = []
+        if ip_tool:
+            commands.append([ip_tool, 'neigh', 'show'])
+        commands.append([arp, '-an'])
 
     for cmd in commands:
         try:
@@ -576,10 +828,7 @@ def ping(ip: str, timeout: float = 1.0) -> bool:
         return False
 
     try:
-        if os.name == 'nt':  # Windows
-            cmd = ['ping', '-n', '1', '-w', str(max(1, int(timeout * 1000))), ip]
-        else:  # Linux/macOS
-            cmd = ['ping', '-c', '1', '-W', str(max(1, int(timeout))), ip]
+        cmd = build_ping_command(ip, timeout)
 
         result = subprocess.run(
             cmd,
@@ -622,7 +871,10 @@ def traceroute(ip: str, max_hops: int = 30) -> List[str]:
                     hops.append(match.group(0))
             return hops
         else:  # Linux/macOS: traceroute
-            _, output = run_capture(['traceroute', '-m', str(max_hops), '-w', '2', ip], 60)
+            traceroute = which_tool(
+                'traceroute', *_BSD_TOOL_PATHS['traceroute']
+            ) or 'traceroute'
+            _, output = run_capture([traceroute, '-m', str(max_hops), '-w', '2', ip], 60)
             hops = []
             for line in output.splitlines()[1:]:
                 parts = line.split()
@@ -653,46 +905,100 @@ def resolve_dns(hostname: str) -> Optional[str]:
         return None
 
 
+def _interfaces_from_ip_addr(output: str) -> List[dict]:
+    """解析 ``ip -4 addr show`` 输出"""
+    interfaces: List[dict] = []
+    current_interface = None
+    for line in output.split('\n'):
+        if ': ' in line and 'inet ' not in line:
+            parts = line.split(':')
+            if len(parts) >= 2:
+                current_interface = {
+                    'name': parts[1].strip().split('@')[0],
+                    'ip': None,
+                    'cidr': None,
+                }
+        elif 'inet ' in line and current_interface:
+            parts = line.strip().split()
+            for i, part in enumerate(parts):
+                if part == 'inet':
+                    ip_cidr = parts[i + 1]
+                    ip, cidr = ip_cidr.split('/')
+                    current_interface['ip'] = ip
+                    current_interface['cidr'] = int(cidr)
+                    interfaces.append(current_interface)
+                    current_interface = None
+                    break
+    return interfaces
+
+
+def _interfaces_from_ifconfig(output: str) -> List[dict]:
+    """解析 ifconfig 输出（Linux / macOS 通用）"""
+    interfaces: List[dict] = []
+    current: Optional[dict] = None
+    for line in output.splitlines():
+        header = re.match(r'^([A-Za-z0-9_.\-]+):\s+flags=', line)
+        if header:
+            current = {'name': header.group(1), 'ip': None, 'cidr': None}
+            continue
+        match = _IFCONFIG_INET_RE.search(line)
+        if not match or current is None:
+            continue
+        ip, cidr, netmask = match.groups()
+        if cidr:
+            prefix = int(cidr)
+        elif netmask:
+            prefix = _netmask_to_prefix(netmask)
+        else:
+            prefix = None
+        if prefix is not None:
+            interfaces.append({
+                'name': current['name'],
+                'ip': ip,
+                'cidr': prefix,
+            })
+    return interfaces
+
+
 def get_network_interfaces() -> List[dict]:
     """
-    获取网络接口信息（仅 Linux/macOS 完整支持）
+    获取网络接口信息（Linux / macOS）
+
+    Windows 下没有 ``ip`` / ``ifconfig`` 的统一文本输出，直接返回空列表；
+    TUI 的网段发现走 :func:`get_networks`（Windows 使用 ipconfig）。
 
     Returns:
-        List[dict]: 接口列表
+        List[dict]: 接口列表，元素形如 ``{'name', 'ip', 'cidr'}``
     """
-    interfaces: List[dict] = []
-
     if os.name == 'nt':
-        # Windows 下 `ip` 命令不存在，直接返回空列表，避免无意义报错
-        return interfaces
+        return []
 
     try:
-        _, output = run_capture(['ip', '-4', 'addr', 'show'], 10)
+        if sys.platform == 'darwin':
+            ifconfig = which_tool(
+                'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
+            )
+            if ifconfig:
+                _, output = run_capture([ifconfig, '-a'], 10)
+                return _interfaces_from_ifconfig(output)
+            return []
 
-        current_interface = None
-        for line in output.split('\n'):
-            if ': ' in line and 'inet ' not in line:
-                parts = line.split(':')
-                if len(parts) >= 2:
-                    current_interface = {
-                        'name': parts[1].strip().split('@')[0],
-                        'ip': None,
-                        'cidr': None,
-                    }
-            elif 'inet ' in line and current_interface:
-                parts = line.strip().split()
-                for i, part in enumerate(parts):
-                    if part == 'inet':
-                        ip_cidr = parts[i + 1]
-                        ip, cidr = ip_cidr.split('/')
-                        current_interface['ip'] = ip
-                        current_interface['cidr'] = int(cidr)
-                        interfaces.append(current_interface)
-                        current_interface = None
-                        break
+        ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
+        if ip_tool:
+            _, output = run_capture([ip_tool, '-4', 'addr', 'show'], 10)
+            interfaces = _interfaces_from_ip_addr(output)
+            if interfaces:
+                return interfaces
+
+        ifconfig = which_tool(
+            'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
+        )
+        if ifconfig:
+            _, output = run_capture([ifconfig, '-a'], 10)
+            return _interfaces_from_ifconfig(output)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.error(
             t("获取网络接口失败: %s", "Failed to get network interfaces: %s"), e
         )
 
-    return interfaces
+    return []

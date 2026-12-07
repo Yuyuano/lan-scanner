@@ -7,11 +7,12 @@ ARP扫描器 - 通过ARP协议发现设备
 import ipaddress
 import os
 import subprocess
+import sys
 from typing import Dict, List, Optional
 
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
-from ..utils.network import get_arp_table, parse_network, validate_ipv4
+from ..utils.network import get_arp_table, parse_network, validate_ipv4, which_tool
 from .ping_scanner import PingScanner
 
 logger = setup_logger(__name__)
@@ -117,25 +118,41 @@ class ARPScanner:
         self.arp_cache.clear()
 
         if os.name == 'nt':
-            cmd = ['netsh', 'interface', 'ip', 'delete', 'arpcache']
+            commands = [['netsh', 'interface', 'ip', 'delete', 'arpcache']]
+        elif sys.platform == 'darwin':
+            # macOS 没有 iproute2；arp -d -a 删除整表（通常需要 root）
+            arp = which_tool('arp', '/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp') or 'arp'
+            commands = [[arp, '-d', '-a']]
         else:
-            cmd = ['ip', 'neigh', 'flush', 'all']
+            ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
+            arp = which_tool('arp', '/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp') or 'arp'
+            commands = []
+            if ip_tool:
+                commands.append([ip_tool, 'neigh', 'flush', 'all'])
+            commands.append([arp, '-d', '-a'])
 
-        try:
-            result = subprocess.run(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
-            if result.returncode == 0:
-                logger.info(t("系统 ARP 缓存已刷新", "System ARP cache refreshed"))
-            else:
-                logger.debug(t("无权限刷新系统 ARP 缓存，仅清理进程内缓存",
-                               "No permission to refresh the system ARP cache; "
-                               "cleared in-process cache only"))
-        except (subprocess.SubprocessError, OSError) as e:
-            logger.debug(t("刷新 ARP 缓存失败（忽略）: %s", "Failed to refresh ARP cache (ignored): %s"), e)
+        refreshed = False
+        for cmd in commands:
+            try:
+                result = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                if result.returncode == 0:
+                    refreshed = True
+                    break
+            except (subprocess.SubprocessError, OSError) as e:
+                logger.debug(t("刷新 ARP 缓存失败（忽略）: %s",
+                               "Failed to refresh ARP cache (ignored): %s"), e)
+
+        if refreshed:
+            logger.info(t("系统 ARP 缓存已刷新", "System ARP cache refreshed"))
+        else:
+            logger.debug(t("无权限刷新系统 ARP 缓存，仅清理进程内缓存",
+                           "No permission to refresh the system ARP cache; "
+                           "cleared in-process cache only"))
 
     def get_arp_stats(self) -> Dict[str, int]:
         """

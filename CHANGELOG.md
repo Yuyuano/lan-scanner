@@ -1,5 +1,70 @@
 # CHANGELOG
 
+## Unreleased — Linux / macOS 适配与安装包
+
+### 新增：Linux 安装包（AppImage + tar.gz）
+
+- 新增 `build_linux.py`：
+  - 生成 `dist/LAN-Scanner-<version>-linux-<arch>.AppImage`：AppDir 内含
+    `AppRun`、`lan-scanner.desktop`（`Terminal=true`）与 PNG 图标；直接双击
+    AppImage（无 TTY）时 `AppRun` 会自动探测终端模拟器；
+  - 生成 `dist/LAN-Scanner-<version>-linux-<arch>.tar.gz`：onedir 载荷 +
+    README / LICENSE / `RUNNING.txt`；
+  - `appimagetool` 自动下载到 `build/tools/`，支持 `--appimagetool` /
+    `APPIMAGETOOL` 指定本地文件，并通过 `--appimage-extract-and-run` 在无 FUSE
+    环境（CI）中运行；
+  - 输出 `SHA256SUMS-linux-<arch>.txt`；架构标识自动归一化为 `x86_64` / `aarch64`。
+- 新增 `assets/lan-scanner.png`（AppImage / 桌面入口图标）。
+
+### 新增：macOS `.app`
+
+- 新增 `build_macos.py`：
+  - 把 PyInstaller onedir 载荷组装为 `dist/LAN Scanner.app`
+    （`Contents/MacOS` 启动器 + `Contents/Resources/lan-scanner/` + `Info.plist`）；
+  - TUI 需要终端：Finder 双击时启动器通过 `open -a Terminal` 打开
+    `launch.command`，从终端直接执行时复用当前终端；
+  - 默认 ad-hoc 签名（`codesign --force --deep --sign -`），可用 `--no-sign` 关闭；
+  - 使用 `ditto` 生成 `LAN-Scanner-<version>-macOS-<arch>.zip`，输出
+    `SHA256SUMS-macos-<arch>.txt`。
+- 新增 `assets/lan-scanner.icns` 与 `tools/make_icons.py`（从 `.ico` 生成 PNG / ICNS）。
+
+### 修复：Linux / macOS 平台能力
+
+- `src/utils/network.py`：
+  - 新增 `build_ping_command()` 统一跨平台 ping 参数：Windows `-n/-w`（毫秒）、
+    Linux `-W`（秒）、macOS / BSD `-W`（毫秒），并统一加 `-n` 避免 DNS 拖慢扫描；
+  - 新增 `which_tool()` 优先使用 `/sbin/ping`、`/usr/sbin/arp`、`/usr/sbin/route`
+    等固定路径，适配 AppImage / `.app` 从桌面启动时的精简 `PATH`；
+  - `get_gateway()` 支持 macOS `route -n get default`，Linux 在 `ip route` 缺失时
+    回退 `route -n` / `netstat -rn`；
+  - `get_networks()` / `get_network_interfaces()` 支持 macOS 与 Linux 的
+    `ifconfig` 输出（十六进制或点分十进制 netmask），Linux 在无 `ip` 命令时回退
+    `ifconfig`；
+  - `get_arp_table()` 在 macOS 使用 `arp -an`，Linux 优先 `ip neigh show` 并回退
+    `arp -an`。
+- `src/scanner/arp_scanner.py`：`refresh_cache()` 按平台选择
+  `netsh` / `arp -d -a` / `ip neigh flush all`，并逐个回退。
+- 新增 `src/utils/paths.py`：提供 `user_data_dir()`、`user_config_dir()` 与
+  `writable_base_dir()`。Linux AppImage 与 macOS `.app` 的安装目录只读，TUI
+  相对导出目录改为写入用户数据目录（Linux `~/.local/share/lan-scanner/output`，
+  macOS `~/Library/Application Support/LAN Scanner/output`）；Linux/macOS 还会优先
+  读取用户配置（`~/.config/lan-scanner/config.yaml` /
+  `~/Library/Application Support/LAN Scanner/config.yaml`）。
+- `build.py`：改为跨平台脚本（图标仅 Windows、`os.pathsep` 数据分隔符、
+  非 Windows 产物名 `lan-scanner`），并补充 `src.utils.paths` 隐藏导入。
+
+### 新增：三平台 CI / Release
+
+- `ci.yml`：测试矩阵扩展为 Windows / Linux / macOS；非 PR 事件分别构建
+  Windows 安装包、Linux AppImage/tar.gz、macOS `.app`（arm64 + x86_64）。
+- `release.yml`：拆分为 `verify` + 三平台并行构建 + `publish`，Release 附带
+  Windows / Linux / macOS 全部产物与按平台拆分的校验和文件。
+- 新增 `tests/test_platform.py`：覆盖跨平台 ping 参数、ifconfig / netstat / ARP
+  解析、Linux / macOS 打包脚本的纯函数与 `.app` 目录结构。
+- `tests/test_packaging.py`：新增三平台图标资源存在性检查。
+- 文档：README、`docs/development.md`、`AGENTS.md` 同步更新安装、构建、CI 与
+  平台约定（中英双语）。
+
 ## v1.1.1 — 2026-12-06 — CI、Windows 安装包与发布流水线
 
 ### 新增：GitHub Actions CI

@@ -4,11 +4,15 @@
 
 - Python 3.12（打包产物中的 `python312.dll` 对应 3.12）
 - 构建 Windows 安装包还需要 Inno Setup 6.5+ / 7（本地开发机安装在 `D:\Inno Setup 7`）
+- 构建 Linux AppImage 需要 `appimagetool`（`build_linux.py` 会自动下载到
+  `build/tools/`，也可用 `--appimagetool` 指定本地文件；无需 FUSE）
+- 构建 macOS `.app` 需要 macOS（`codesign`、`ditto` 系统自带）；跨平台产物无法交叉编译
 - 建议使用项目内 `.venv`：
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows
+source .venv/bin/activate      # Linux / macOS
 pip install -r requirements.txt          # 完整依赖（含历史可选项）
 # 或只装开发 / 测试 / 打包所需
 pip install -r requirements-dev.txt
@@ -114,18 +118,23 @@ pytest tests/test_tui_logging.py -v     # TUI 日志隔离回归
 
 ## 5. 打包
 
-### 5.1 打包 exe
+### 5.1 打包 PyInstaller 产物（各平台共用）
 
 ```bash
 pip install -r requirements-dev.txt
 python build.py
-# 产物：dist/lan-scanner/lan-scanner.exe（onedir，含 _internal/）
+# Windows 产物：dist/lan-scanner/lan-scanner.exe（onedir，含 _internal/）
+# Linux / macOS 产物：dist/lan-scanner/lan-scanner
 ```
 
-`build.py` 会先强制 stdout/stderr 使用 UTF-8，避免中文 Windows 控制台
-（GBK）无法输出 emoji 而崩溃；图标来自 `assets/lan-scanner.ico`。新增 `src/`
-子模块时要同步 `--hidden-import`（参见 `AGENTS.md`），可用
-`python tools/check_pyinstaller_hidden_imports.py` 检查是否漏加。
+`build.py` 在 Windows 上会先强制 stdout/stderr 使用 UTF-8，避免中文控制台
+（GBK）无法输出 emoji 而崩溃；`--icon` 只在 Windows 传入
+`assets/lan-scanner.ico`（Linux 图标由 AppImage 脚本携带，macOS 图标写入 `.app`
+的 Info.plist）。新增 `src/` 子模块时要同步 `--hidden-import`（参见
+`AGENTS.md`），可用 `python tools/check_pyinstaller_hidden_imports.py` 检查是否漏加。
+
+> PyInstaller 不支持交叉编译：Linux 包必须在 Linux 上构建，macOS `.app` 必须在
+> macOS 上构建。CI 已按平台拆分 job（见第 10 节）。
 
 ### 5.2 构建 Windows 安装包
 
@@ -196,7 +205,70 @@ Start-Process "$target\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBO
 Test-Path $target                                        # False
 ```
 
-### 5.3 打包相关排障
+### 5.3 构建 Linux AppImage 与 tar.gz
+
+```bash
+# 在 Linux 上执行；缺少 dist/lan-scanner 时会自动先运行 build.py
+python build_linux.py
+
+# 复用现有产物
+python build_linux.py --skip-build
+
+# 只生成 tar.gz / 只生成 AppImage
+python build_linux.py --skip-build --no-appimage
+python build_linux.py --skip-build --no-tarball
+
+# 手动指定 appimagetool（默认下载到 build/tools/，可用 APPIMAGETOOL 环境变量）
+python build_linux.py --skip-build --appimagetool ./appimagetool-x86_64.AppImage
+```
+
+产物：
+
+| 路径 | 说明 |
+|------|------|
+| `dist/LAN-Scanner-<版本>-linux-<arch>.AppImage` | AppDir 内含 `AppRun`、`lan-scanner.desktop`（`Terminal=true`）与 PNG 图标 |
+| `dist/LAN-Scanner-<版本>-linux-<arch>.tar.gz` | `lan-scanner/` 目录 + README + LICENSE + `RUNNING.txt` |
+| `dist/SHA256SUMS-linux-<arch>.txt` | 上述文件的 SHA-256 校验和 |
+
+要点：
+
+- `AppRun` 通过 `readlink -f "$0"` 定位挂载点，再把参数透传给
+  `usr/bin/lan-scanner/lan-scanner`；
+- 由于 TUI 需要终端，`.desktop` 必须设置 `Terminal=true`；
+- 脚本用 `appimagetool --appimage-extract-and-run` 运行，CI 无 FUSE 也能打包；
+- 架构标识由 `platform.machine()` 归一化为 `x86_64` / `aarch64`。
+
+### 5.4 构建 macOS `.app`
+
+```bash
+# 在 macOS 上执行；缺少 dist/lan-scanner 时会自动先运行 build.py
+python build_macos.py
+
+# 复用产物 / 不压缩 / 跳过 ad-hoc 签名
+python build_macos.py --skip-build
+python build_macos.py --skip-build --no-zip
+python build_macos.py --skip-build --no-sign
+```
+
+产物：
+
+| 路径 | 说明 |
+|------|------|
+| `dist/LAN Scanner.app` | 应用束（`Contents/MacOS/lan-scanner` 启动器 + `Contents/Resources/lan-scanner/` 载荷） |
+| `dist/LAN-Scanner-<版本>-macOS-<arch>.zip` | 使用 `ditto -c -k --keepParent` 压缩，保留符号链接与执行权限 |
+| `dist/SHA256SUMS-macos-<arch>.txt` | 上述文件的 SHA-256 校验和 |
+
+要点：
+
+- TUI 需要 TTY：`Contents/MacOS/lan-scanner` 在终端中直接执行时 `exec` 载荷；
+  Finder 双击（无 TTY）时通过 `open -a Terminal Contents/Resources/launch.command` 打开终端；
+- `Info.plist` 的 `CFBundleIconFile` 指向 `lan-scanner.icns`（`tools/make_icons.py` 生成）；
+- 默认执行 `codesign --force --deep --sign -`（ad-hoc）；正式分发应换用 Developer ID
+  并公证（notarize）；
+- 安装目录只读：TUI 的相对导出目录会落到
+  `~/Library/Application Support/LAN Scanner/output/`（见 `src/utils/paths.py`）。
+
+### 5.5 打包相关排障
 
 | 现象 | 处理 |
 |------|------|
@@ -206,6 +278,12 @@ Test-Path $target                                        # False
 | 中文安装界面缺失 | 确认 Inno Setup 的 `Languages\ChineseSimplified.isl` 存在；脚本会自动检测，缺失时回退英文 |
 | 打包后运行报 `ModuleNotFoundError` | 运行 `python tools/check_pyinstaller_hidden_imports.py`，把缺失模块补进 `build.py` 的 `--hidden-import` |
 | 安装后导出失败（所有用户安装） | 确认安装器创建的 `output\` 目录带有 Users:Modify 权限；或改用当前用户安装 |
+| `build_linux.py` 下载 appimagetool 失败 | 手动下载 `appimagetool-<arch>.AppImage`，用 `--appimagetool` 或 `APPIMAGETOOL` 指定；或加 `--no-appimage` 只构建 tar.gz |
+| AppImage 启动后立刻退出 | 确认是从终端启动（TUI 需要 TTY）；桌面启动时 `.desktop` 的 `Terminal=true` 是否生效；`AppRun` 会自动尝试 `x-terminal-emulator` 等终端 |
+| AppImage 报 `error loading libfuse.so.2` | 安装 FUSE 2（Ubuntu 22.04 `libfuse2`，24.04+ `libfuse2t64`），或用 `--appimage-extract-and-run` 运行 |
+| macOS 提示“无法打开，因为无法验证开发者” | 右键 → 打开；或 `xattr -dr com.apple.quarantine "/Applications/LAN Scanner.app"`；正式分发请签名并公证 |
+| macOS 双击 `.app` 没有界面 | 检查 `Contents/Resources/lan-scanner/lan-scanner` 是否存在且可执行；启动器会通过 Terminal 运行它 |
+| Linux / macOS 上导出失败 | 安装目录只读，相对输出目录会落到用户数据目录（`~/.local/share/lan-scanner/output` 或 `~/Library/Application Support/LAN Scanner/output`） |
 
 ## 6. 日志约定
 
@@ -272,13 +350,18 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 | 文件 | 触发条件 | 内容 |
 |------|----------|------|
-| `ci.yml` | push / PR 到 `main`、手动触发 | `lint`：ruff 定向检查（E9/F63/F7/F82）+ PyInstaller 隐藏导入一致性；`test`：`pytest tests -q`；非 PR 事件额外执行 `package`：构建 exe + 安装包并上传 artifact |
-| `release.yml` | 推送 `v*` 标签 | 校验标签与 `src/__init__.py` 版本一致 → 跑测试/检查 → 构建 exe、安装包、便携版与校验和 → 创建 GitHub Release |
+| `ci.yml` | push / PR 到 `main`、手动触发 | `lint`：ruff 定向检查（E9/F63/F7/F82）+ PyInstaller 隐藏导入一致性；`test`：Windows / Linux / macOS 矩阵运行 `pytest tests -q`；非 PR 事件另跑 `package-windows`（exe + 安装包）、`package-linux`（AppImage + tar.gz）、`package-macos`（arm64 + x86_64 `.app`）并上传 artifact |
+| `release.yml` | 推送 `v*` 标签 | `verify`：校验标签与 `src/__init__.py` 版本一致 → 跑检查/测试；随后并行构建 Windows / Linux / macOS 产物，最后由 `publish` 汇总创建 GitHub Release |
 
-`package` 与 `release` 都通过复合 Action `.github/actions/setup-inno-setup/` 下载并静默
+Windows 打包 job 通过复合 Action `.github/actions/setup-inno-setup/` 下载并静默
 安装固定版本 Inno Setup 7.1.1（官方 GitHub Release 资产 `innosetup-7.1.1-x64.exe`），
 安装完成后把 `INNO_SETUP_DIR` 写入环境变量，供 `build_installer.py` 自动定位
 `ISCC.exe`；升级 Inno Setup 时同步更新 Action 里的下载 URL。
+
+Linux job 在 `ubuntu-22.04` / `ubuntu-22.04-arm` 上分别构建 x86_64 与 aarch64（较旧的
+glibc，兼容更多发行版），并安装 `desktop-file-utils` 供 appimagetool 校验桌面入口；
+macOS job 使用 `macos-15-intel`（x86_64）与 `macos-latest`（arm64）两个 runner。
+平台产物无法交叉编译，因此各平台/架构都用原生 runner。
 
 CI 使用 `requirements-dev.txt` 而不是 `requirements.txt`：后者包含 scapy、pandas、
 matplotlib、netifaces 等历史可选项，其中 `netifaces` 没有 cp312 预编译 wheel，在
@@ -309,7 +392,9 @@ python -m pytest tests -q
    ```bash
    python -m pytest tests -q
    python tools/check_pyinstaller_hidden_imports.py
-   python build_installer.py --rebuild
+   python build_installer.py --rebuild      # Windows
+   python build_linux.py --skip-build       # Linux
+   python build_macos.py --skip-build       # macOS
    ```
 
 3. **提交并打标签**：
@@ -326,7 +411,10 @@ python -m pytest tests -q
    `__version__` 不一致，工作流会直接失败并提示先改版本号。
 5. **检查 Release 资产**：应包含
    `LAN-Scanner-<版本>-Setup.exe`、`LAN-Scanner-<版本>-portable.zip`、
-   `SHA256SUMS.txt`。标签名包含 `-`（如 `v1.2.0-rc1`）时会自动标记为 prerelease。
+   `LAN-Scanner-<版本>-linux-<arch>.AppImage`、`LAN-Scanner-<版本>-linux-<arch>.tar.gz`、
+   `LAN-Scanner-<版本>-macOS-arm64.zip`、`LAN-Scanner-<版本>-macOS-x86_64.zip`，
+   以及各平台 `SHA256SUMS*.txt`。标签名包含 `-`（如 `v1.2.0-rc1`）时会自动标记为
+   prerelease。
 6. **失败重试**：修复问题后删除并重新推送标签（`git tag -d` + 远端删除），
    或直接用 Actions 的 “Re-run jobs”。
 

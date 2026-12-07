@@ -13,7 +13,7 @@ from typing import Iterable, List, Optional, Set, Tuple
 
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
-from ..utils.network import validate_ipv4
+from ..utils.network import build_ping_command, validate_ipv4, which_tool
 
 logger = setup_logger(__name__)
 
@@ -174,11 +174,8 @@ class PingScanner:
                 if alive is not None:
                     return alive
 
-            if os.name == 'nt':  # Windows
-                timeout_ms = int(self.timeout * 1000)
-                cmd = ['ping', '-n', '1', '-w', str(timeout_ms), ip]
-            else:  # Linux/macOS
-                cmd = ['ping', '-c', '1', '-W', str(max(1, int(self.timeout))), ip]
+            # 跨平台 ping 参数差异（-W 单位、工具路径）集中在 utils.network
+            cmd = build_ping_command(ip, self.timeout)
 
             # 不读取输出可避免管道缓冲区开销，扫描大量主机时更快
             result = subprocess.run(
@@ -321,7 +318,10 @@ class PingScanner:
                 cmd = ['tracert', '-h', str(max_hops), '-w', '2000', ip]
                 timeout = 120
             else:
-                cmd = ['traceroute', '-m', str(max_hops), '-w', '2', ip]
+                traceroute = which_tool(
+                    'traceroute', '/usr/sbin/traceroute', '/usr/bin/traceroute', '/bin/traceroute'
+                ) or 'traceroute'
+                cmd = [traceroute, '-m', str(max_hops), '-w', '2', ip]
                 timeout = 60
 
             result = subprocess.run(

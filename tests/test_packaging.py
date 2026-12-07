@@ -39,3 +39,11 @@ def test_numeric_version_pads_to_four_parts():
 def test_numeric_version_ignores_prerelease_suffix():
     assert to_numeric_version("1.2.0-rc1") == "1.2.0.0"
     assert to_numeric_version("1.2.0+build.5") == "1.2.0.0"
+
+
+def test_cross_platform_icon_assets_exist():
+    """Windows / Linux / macOS 打包所需的图标都必须随仓库提交"""
+    for name in ("lan-scanner.ico", "lan-scanner.png", "lan-scanner.icns"):
+        icon = ROOT / "assets" / name
+        assert icon.is_file(), f"missing icon asset: {icon}"
+        assert icon.stat().st_size > 0

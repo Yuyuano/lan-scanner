@@ -38,8 +38,12 @@ jobs:
         run: python tools/check_pyinstaller_hidden_imports.py
 
   test:
-    name: Tests
-    runs-on: windows-latest
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -53,8 +57,8 @@ jobs:
       - name: Run tests
         run: python -m pytest tests -q
 
-  package:
-    name: Package exe + installer
+  package-windows:
+    name: Package Windows exe + installer
     needs: [lint, test]
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
@@ -82,5 +86,93 @@ jobs:
             dist/installer/*.exe
             dist/*-portable.zip
             dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  package-linux:
+    name: Package Linux AppImage + tar.gz (${{ matrix.arch }})
+    needs: [lint, test]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Build PyInstaller payload
+        run: python build.py
+      - name: Build tar.gz + AppImage
+        run: python build_linux.py --skip-build
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: lan-scanner-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/SHA256SUMS-linux-*.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  package-macos:
+    name: Package macOS .app (${{ matrix.arch }})
+    needs: [lint, test]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Build PyInstaller payload
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: python build.py
+      - name: Build .app + zip (ad-hoc signed)
+        run: python build_macos.py --skip-build
+      - name: Verify bundle architecture
+        run: |
+          python - <<'PY'
+          import platform
+          print("runner arch:", platform.machine())
+          PY
+          test -f "dist/LAN Scanner.app/Contents/MacOS/lan-scanner"
+          test -f "dist/LAN Scanner.app/Contents/Info.plist"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: lan-scanner-macos-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
           if-no-files-found: error
           retention-days: 14

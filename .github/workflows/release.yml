@@ -18,10 +18,10 @@ env:
   PYTHONIOENCODING: 'utf-8'
 
 jobs:
-  release:
-    name: Build & publish
-    runs-on: windows-latest
-    timeout-minutes: 40
+  verify:
+    name: Verify version & run tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -33,30 +33,145 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
 
       - name: Verify tag matches src/__init__.py version
-        shell: pwsh
         run: |
-          $tag = '${{ github.ref_name }}' -replace '^v', ''
-          $version = (python -c "from src import __version__; print(__version__)").Trim()
-          Write-Host "Tag version : $tag"
-          Write-Host "Package ver.: $version"
-          if ($tag -ne $version) {
-            throw "Tag v$tag does not match src/__init__.py __version__ '$version'. Bump the version before tagging."
-          }
+          tag='${{ github.ref_name }}'
+          tag="${tag#v}"
+          version="$(python -c 'from src import __version__; print(__version__)')"
+          echo "Tag version : $tag"
+          echo "Package ver.: $version"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Tag v$tag does not match src/__init__.py __version__ '$version'. Bump the version before tagging."
+            exit 1
+          fi
 
       - name: Check PyInstaller hidden imports
         run: python tools/check_pyinstaller_hidden_imports.py
       - name: Run tests
         run: python -m pytest tests -q
 
+  build-windows:
+    name: Build Windows installer
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Setup Inno Setup
         uses: ./.github/actions/setup-inno-setup
       - name: Build exe
         run: python build.py
       - name: Build installer + portable zip + checksums
         run: python build_installer.py --skip-build
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            dist/installer/*.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
 
+  build-linux:
+    name: Build Linux AppImage + tar.gz (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Build PyInstaller payload
+        run: python build.py
+      - name: Build tar.gz + AppImage
+        run: python build_linux.py --skip-build
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/SHA256SUMS-linux-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS .app (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Build PyInstaller payload
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: python build.py
+      - name: Build .app + zip (ad-hoc signed)
+        run: python build_macos.py --skip-build
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release files
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List release files
+        run: ls -lh release-assets
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
@@ -64,22 +179,36 @@ jobs:
           body: |
             ## 📦 下载 / Downloads
 
-            | 文件 / File | 说明 / Notes |
-            |-------------|--------------|
-            | `LAN-Scanner-*-Setup.exe` | Windows 安装包（Inno Setup）：默认按当前用户安装，无需管理员；向导中可改为所有用户；含开始菜单快捷方式与可选桌面图标 |
-            | `LAN-Scanner-*-portable.zip` | 免安装便携版：解压后运行 `lan-scanner\lan-scanner.exe` |
-            | `SHA256SUMS.txt` | SHA-256 校验和 |
+            | 文件 / File | 平台 / Platform | 说明 / Notes |
+            |-------------|-----------------|--------------|
+            | `LAN-Scanner-*-Setup.exe` | Windows | 安装包（Inno Setup）：默认按当前用户安装，无需管理员；可改为所有用户；含开始菜单快捷方式与可选桌面图标 |
+            | `LAN-Scanner-*-portable.zip` | Windows | 免安装便携版：解压后运行 `lan-scanner\lan-scanner.exe` |
+            | `LAN-Scanner-*-linux-*.AppImage` | Linux | 可执行 AppImage：`chmod +x` 后直接运行，桌面入口会在终端中打开 TUI |
+            | `LAN-Scanner-*-linux-*.tar.gz` | Linux | 免安装压缩包：解压后运行 `lan-scanner/lan-scanner` |
+            | `LAN-Scanner-*-macOS-arm64.zip` | macOS (Apple Silicon) | 解压得到 `LAN Scanner.app`，拖入“应用程序”即可 |
+            | `LAN-Scanner-*-macOS-x86_64.zip` | macOS (Intel) | 解压得到 `LAN Scanner.app`，拖入“应用程序”即可 |
+            | `SHA256SUMS*.txt` | 全平台 | SHA-256 校验和（按平台拆分） |
 
-            安装包与便携版均面向 64 位 Windows 10 / 11。
-            The installer and portable build target 64-bit Windows 10 / 11.
+            ### 平台说明 / Platform notes
+
+            - **Windows**：审计版安装包与便携版面向 64 位 Windows 10 / 11。
+            - **Linux**：AppImage 与 tar.gz 提供 `x86_64` 与 `aarch64` 两种架构；需要现代终端（TUI）。
+              AppImage 已内置桌面入口（`Terminal=true`），从文件管理器启动时会打开终端。
+            - **macOS**：`arm64` 适用于 Apple Silicon，`x86_64` 适用于 Intel。
+              应用为 ad-hoc 签名，首次打开如被 Gatekeeper 拦截，请右键选择“打开”，
+              或执行 `xattr -dr com.apple.quarantine "LAN Scanner.app"`。
+              TUI 需要终端：双击 `.app` 会自动打开 Terminal。
 
             校验下载文件 / Verify downloads:
+
+            ```bash
+            sha256sum -c SHA256SUMS-linux-x86_64.txt   # Linux
+            shasum -a 256 -c SHA256SUMS-macos-arm64.txt # macOS
+            ```
 
             ```powershell
             Get-FileHash .\LAN-Scanner-*-Setup.exe -Algorithm SHA256
             # 与 SHA256SUMS.txt 中的值比较
             ```
           files: |
-            dist/installer/*.exe
-            dist/*-portable.zip
-            dist/SHA256SUMS.txt
+            release-assets/*

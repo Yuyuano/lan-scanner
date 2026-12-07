@@ -5,6 +5,8 @@
 """
 
 import copy
+import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -12,6 +14,7 @@ import yaml
 
 from .i18n import t
 from .logger import setup_logger
+from .paths import user_config_dir
 
 logger = setup_logger(__name__)
 
@@ -217,22 +220,29 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
 def find_config_file(base_dir: Any) -> Optional[str]:
     """
-    在运行目录下定位 config.yaml
+    定位 config.yaml
 
-    源码运行时配置位于项目根的 ``config/``；PyInstaller 6 打包后数据文件会被
-    放进 ``_internal/config/``，因此两处都要探测。
+    搜索顺序：
+    1. 用户配置目录（仅打包后的 Linux / macOS：安装目录通常只读，用户需要能覆盖配置）
+       - Linux: ``$XDG_CONFIG_HOME/lan-scanner/config.yaml``
+       - macOS: ``~/Library/Application Support/LAN Scanner/config.yaml``
+    2. 运行目录下的 ``config/config.yaml``（源码运行 / Windows 安装目录）
+    3. ``_internal/config/config.yaml``（PyInstaller 6 的 onedir 数据目录）
 
     Args:
-        base_dir: 基准目录（源码根目录或 exe 所在目录）
+        base_dir: 基准目录（源码根目录或可执行文件所在目录）
 
     Returns:
         Optional[str]: 存在的配置文件路径；找不到返回 None
     """
     base = Path(base_dir)
-    candidates = (
+    candidates = []
+    if os.name != 'nt' and getattr(sys, 'frozen', False):
+        candidates.append(user_config_dir() / 'config.yaml')
+    candidates.extend((
         base / 'config' / 'config.yaml',
         base / '_internal' / 'config' / 'config.yaml',
-    )
+    ))
     for candidate in candidates:
         if candidate.exists():
             return str(candidate)

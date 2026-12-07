@@ -5,6 +5,7 @@ LAN Scanner — 一键打包脚本
 用法: python build.py
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +29,10 @@ _force_utf8_console()
 configure_language('auto')
 
 DIST = ROOT / "dist" / "lan-scanner"
-ICON = ROOT / "assets" / "lan-scanner.ico"
+EXE_NAME = "lan-scanner.exe" if os.name == "nt" else "lan-scanner"
+# Windows 的 exe 内嵌 .ico；Linux 不使用 PyInstaller 图标（AppImage 单独带 PNG），
+# macOS 的 .icns 由 build_macos.py 写入 .app 的 Info.plist。
+ICON = ROOT / "assets" / "lan-scanner.ico" if os.name == "nt" else None
 
 # ============================================================
 #  PyInstaller 参数
@@ -40,8 +44,8 @@ PYINSTALLER_ARGS = [
     # 输出模式
     "--onedir",
     "--name", "lan-scanner",
-    # 应用图标（exe / 快捷方式 / 安装包 / 卸载入口共用）
-    "--icon", str(ICON),
+    # 应用图标（仅 Windows；其他平台由各自的安装包脚本处理）
+    *(["--icon", str(ICON)] if ICON and ICON.exists() else []),
     "--distpath", str(ROOT / "dist"),
     "--workpath", str(ROOT / "build"),
     "--specpath", str(ROOT),
@@ -49,10 +53,10 @@ PYINSTALLER_ARGS = [
     # 模块搜索路径
     "--paths", str(ROOT),
 
-    # 数据文件
-    "--add-data", f"{ROOT / 'config' / 'config.yaml'}{';' if sys.platform == 'win32' else ':'}{'config'}",  # noqa: E501
+    # 数据文件（os.pathsep 在 Windows 为 ';'，Linux/macOS 为 ':'）
+    "--add-data", f"{ROOT / 'config' / 'config.yaml'}{os.pathsep}config",
 
-    # 控制台窗口
+    # 控制台窗口（TUI 需要终端；macOS 的 .app 由启动脚本打开 Terminal）
     "--console",
 
     # TUI 框架完整收集（Textual 含 CSS 等资源，钩子可能覆盖不全）
@@ -81,6 +85,7 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "src.utils.export",
     "--hidden-import", "src.utils.network",
     "--hidden-import", "src.utils.i18n",
+    "--hidden-import", "src.utils.paths",
     "--hidden-import", "src.database",
     "--hidden-import", "src.database.db_manager",
     "--hidden-import", "src.database.models",
@@ -126,8 +131,8 @@ def main():
         )
         print(t("✅ PyInstaller 安装完成\n", "✅ PyInstaller installed\n"))
 
-    # 检查图标资源
-    if not ICON.exists():
+    # 检查图标资源（仅 Windows 使用 .ico）
+    if ICON and not ICON.exists():
         print(t(f"\n❌ 缺少图标文件: {ICON}", f"\n❌ Icon file not found: {ICON}"))
         sys.exit(1)
 
@@ -145,7 +150,7 @@ def main():
         sys.exit(1)
 
     # 检查输出
-    exe = DIST / "lan-scanner.exe"
+    exe = DIST / EXE_NAME
     if exe.exists():
         print("\n" + "=" * 60)
         print(t("  ✅ 打包成功！", "  ✅ Build succeeded!"))
