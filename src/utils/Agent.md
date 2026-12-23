@@ -8,7 +8,7 @@ Shared primitives used by scanner, analyzer, TUI and CLI. Keep this layer free o
 
 | File | Role |
 |------|------|
-| `network.py` | IP validation, subnet parsing/caps, cross-platform ping/ARP/gateway/interface discovery, hostname resolution |
+| `network.py` | IP validation, subnet/port expression parsing and caps, cross-platform ping/ARP/gateway/interface discovery, hostname resolution |
 | `mac.py` | MAC normalization and OUI helpers (single source of truth) |
 | `config.py` | YAML loader, deep-merge defaults, range sanitizing, config discovery |
 | `export.py` | `Exporter`: CSV / JSON / HTML / Markdown with injection defenses |
@@ -20,6 +20,12 @@ Shared primitives used by scanner, analyzer, TUI and CLI. Keep this layer free o
 
 - `validate_ipv4()` is mandatory before passing any address to a subprocess.
 - `parse_network()` enforces `MAX_HOSTS_PER_NETWORK` (4096) and `MAX_FORCE_HOSTS` (/16); `allow_large=True` only lifts the first cap.
+- Multi-value input has one shared grammar: `split_network_tokens()` / `parse_networks()` accept
+  commas (also `，`), semicolons, blanks and newlines; `parse_port_spec()` (strict, user input) and
+  `sanitize_ports()` (lenient, scanner internals) accept `22,80`, `22 80`, `8000-8100` and lists.
+  Whole-scan budgets: `MAX_NETWORKS_PER_SCAN` (256 subnets) and `MAX_TOTAL_HOSTS_PER_SCAN` (262144
+  addresses, i.e. four /16s) — the multi-subnet sweep merges addresses, so one total cap is what
+  bounds memory and duration.
 - `which_tool()` prefers absolute paths (`/sbin/ping`, `/usr/sbin/arp`, `/usr/sbin/route`, …) before `PATH`, because bundled apps start with a minimal environment.
 - `build_ping_command()` is the only place ping flags are built: Windows `-n/-w` (ms), Linux `-W` (s), macOS `-W` (ms).
 - Platform paths: Windows `ipconfig`/`netstat`/`arp -a`; Linux `ip` + `ifconfig` fallback, `ip neigh show` + `arp -an`; macOS `ifconfig`, `route -n get default`, `arp -an`.

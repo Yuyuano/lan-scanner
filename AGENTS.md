@@ -40,6 +40,7 @@ Targeted regressions: `pytest tests/test_i18n.py tests/test_tui_logging.py tests
 - **Tests:** `pytest tests -q` and ruff must pass; add regression tests for behaviour changes (i18n, platform parsing, packaging).
 - **Packaging/version:** `src/__init__.py:__version__` is the only version source; the `vX.Y.Z` tag must match it; keep `build.py` hidden imports in sync; never hand-edit the version in the Inno Setup script.
 - **Generated files:** do not hand-edit `src/analyzer/oui_corrections.py`, `lan-scanner.spec`, or the generated PNG/ICNS icons; regenerate them with `tools/build_oui_corrections.py`, `build.py`, and `tools/make_icons.py`.
+- **Doc routing:** `AGENTS.md` is the agent entry point and must stay **≤200 lines**. Put module details in the nearest `src/*/Agent.md` and cross-cutting guides in `docs/agent-guides/`; update `Context Routing` whenever docs are added or moved. Do not duplicate long explanations here.
 - **Do not delete** `src/database/`; do not import removed `src/api/` or `src/web/` modules.
 
 ## Context Routing

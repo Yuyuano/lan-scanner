@@ -10,7 +10,7 @@
 import sys
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -38,7 +38,7 @@ from textual.widgets import (
 from ..utils.config import find_config_file
 from ..utils.export import Exporter
 from ..utils.i18n import configure_language, localize_value, t
-from ..utils.network import parse_network
+from ..utils.network import parse_network, parse_port_spec, split_network_tokens
 from ..utils.paths import writable_base_dir
 from .log_bridge import (
     attach_tui_log_handler,
@@ -65,7 +65,7 @@ def results_columns() -> tuple:
     结果表列名（与 _build_device 字段对应，按当前语言生成）
 
     Returns:
-        tuple: 六列标题
+        tuple: 七列标题（最后一列为设备所属网段，多网段扫描时可按其过滤）
     """
     return (
         t('IP地址', 'IP address'),
@@ -74,6 +74,7 @@ def results_columns() -> tuple:
         t('设备类型', 'Device type'),
         t('主机名', 'Hostname'),
         t('开放端口', 'Open ports'),
+        t('网段', 'Network'),
     )
 
 
@@ -132,36 +133,66 @@ class ForceScanModal(ModalScreen[bool]):
         self.dismiss(event.button.id == 'yes')
 
 
-class LargeNetworksModal(ModalScreen[Optional[List[str]]]):
-    """自动发现的大网段勾选强制扫描；取消时 dismiss(None)"""
+class LargeNetworksModal(ModalScreen[Optional[Tuple[List[str], List[str]]]]):
+    """多网段扫描选择器：勾选要同时扫描的网段，大网段可单独强制全扫描
+
+    确认后 dismiss 为 ``([勾选的网段], [强制全扫描的网段])``；取消时 dismiss(None)。
+    """
 
     CSS = """
     LargeNetworksModal { align: center middle; }
-    #large-box { width: 72; height: auto; padding: 1 2;
+    #large-box { width: 78; height: auto; padding: 1 2;
                  border: round $accent; background: $surface; }
-    .large-row { height: 3; align-vertical: middle; }
+    #large-scroll { height: auto; max-height: 16; }
+    .large-row { height: 2; align-vertical: middle; }
     .large-row Label { margin-left: 1; }
+    .row-scan { width: 8; }
+    .row-force { width: 8; }
+    .row-label { width: 1fr; }
+    .row-caption { width: 7; }
+    #large-legend { color: $text-muted; }
     #large-buttons { height: auto; align-horizontal: center; margin-top: 1; }
     #large-buttons Button { margin: 0 1; }
     """
     BINDINGS = [('escape', 'cancel', t('取消', 'Cancel'))]
 
-    def __init__(self, large_networks: List[str]):
+    def __init__(self, networks: List[str], force_default: bool = False,
+                 checked: Optional[List[str]] = None):
         super().__init__()
-        self._large = list(large_networks)
+        self._rows: List[Dict] = []
+        checked_set = set(checked or [])
+        for net in networks:
+            large = is_large_network(net)
+            self._rows.append({
+                'network': net,
+                'large': large,
+                # 勾选框默认状态：调用方指定则用指定值，否则全选
+                'scan_on': (net in checked_set) if checked is not None else True,
+                # 强制全扫描只对大网段有意义
+                'force_on': bool(force_default and large),
+            })
 
     def compose(self) -> ComposeResult:
         with Vertical(id='large-box'):
             yield Label(t(
-                '以下网段超过默认上限，勾选需要强制全扫描的网段：',
-                'These subnets exceed the default limit. Check the ones to scan fully:',
+                '勾选要【同时扫描】的网段（合并为一轮并发扫描）：',
+                'Tick the subnets to scan 【at the same time】 (merged into one sweep):',
             ))
-            for net in self._large:
-                with Horizontal(classes='large-row'):
-                    yield Switch(classes='large-switch')
-                    yield Label(describe_network(net))
+            with VerticalScroll(id='large-scroll'):
+                for row in self._rows:
+                    with Horizontal(classes='large-row'):
+                        yield Switch(value=row['scan_on'], classes='row-scan large-switch')
+                        yield Label(t('扫描', 'Scan'), classes='row-caption')
+                        yield Label(describe_network(row['network']), classes='row-label')
+                        if row['large']:
+                            yield Switch(value=row['force_on'], classes='row-force force-switch')
+                            yield Label(t('强制', 'Force'), classes='row-caption')
+            yield Label(t(
+                '强制＝大网段完整扫描（不降级为 /24）',
+                'Force = scan the large subnet fully instead of shrinking it to /24',
+            ), id='large-legend')
             with Horizontal(id='large-buttons'):
-                yield Button(t('开始扫描', 'Start scan'), variant='primary', id='go')
+                yield Button(t('▶ 开始扫描', '▶ Start scan'), variant='primary', id='go')
                 yield Button(t('取消', 'Cancel'), id='cancel')
 
     def action_cancel(self) -> None:
@@ -171,9 +202,24 @@ class LargeNetworksModal(ModalScreen[Optional[List[str]]]):
         if event.button.id == 'cancel':
             self.dismiss(None)
             return
-        switches = list(self.query('.large-switch').results(Switch))
-        force = [net for net, sw in zip(self._large, switches) if sw.value]
-        self.dismiss(force)
+        scan_switches = list(self.query('.large-switch').results(Switch))
+        force_switches = list(self.query('.force-switch').results(Switch))
+        # 强制开关只出现在大网段行上，按网段文本对齐
+        force_flags = {
+            row['network']: sw.value
+            for row, sw in zip(
+                [r for r in self._rows if r['large']], force_switches
+            )
+        }
+        selected: List[str] = []
+        force: List[str] = []
+        for row, switch in zip(self._rows, scan_switches):
+            if not switch.value:
+                continue
+            selected.append(row['network'])
+            if force_flags.get(row['network']):
+                force.append(row['network'])
+        self.dismiss((selected, force))
 
 
 class ExportModal(ModalScreen[Optional[str]]):
@@ -240,6 +286,7 @@ class DeviceDetailModal(ModalScreen[None]):
             ('device_type', t('设备类型', 'Device type')),
             ('hostname', t('主机名', 'Hostname')),
             ('open_ports', t('开放端口', 'Open ports')),
+            ('network', t('所属网段', 'Subnet')),
         )
         with VerticalScroll(id='detail-box'):
             for key, label in fields:
@@ -283,8 +330,8 @@ class LanScannerApp(App):
     #devices { height: 1fr; }
     """
     BINDINGS = [
-        ('s', 'start_scan', t('扫描选中', 'Scan selected')),
-        ('a', 'scan_all', t('全部网段', 'All networks')),
+        ('s', 'start_scan', t('扫描勾选', 'Scan ticked')),
+        ('a', 'scan_all', t('多网段', 'Subnets')),
         ('e', 'export_results', t('导出', 'Export')),
         ('f', 'focus_filter', t('过滤', 'Filter')),
         ('q', 'quit', t('退出', 'Quit')),
@@ -310,6 +357,9 @@ class LanScannerApp(App):
         self.devices: List[Dict] = []
         self._row_map: Dict[str, Dict] = {}
         self.scanning = False
+        # 多网段勾选（列表回车 = 累加勾选，s = 扫描勾选的网段）
+        self._checked_networks: List[str] = []
+        # 待确认强制扫描的网段（单个大网段弹窗回填用）
         self._pending_network: Optional[str] = None
         self._log_handler = None
         self._ui_thread_id = threading.get_ident()
@@ -321,14 +371,24 @@ class LanScannerApp(App):
         with Horizontal(id='body'):
             with Vertical(id='sidebar'):
                 yield Static(t('初始化中…', 'Initializing…'), id='host-info')
-                yield Label(t('网段（回车选择）', 'Networks (Enter to select)'), classes='section')
+                yield Label(t(
+                    '网段（回车勾选多个，s 同时扫描）',
+                    'Networks (Enter ticks several, s scans them at once)',
+                ), classes='section')
                 yield ListView(id='net-list')
                 yield Input(
                     placeholder=t(
-                        '手动输入网段，如 192.168.1.0/24',
-                        'Type a subnet, e.g. 192.168.1.0/24',
+                        '多个网段用逗号分隔，如 192.168.1.0/24,10.0.0.0/24',
+                        'Subnets separated by commas, e.g. 192.168.1.0/24,10.0.0.0/24',
                     ),
                     id='net-input',
+                )
+                yield Input(
+                    placeholder=t(
+                        '多个端口用逗号分隔，如 22,80,8000-8100（留空=常用端口）',
+                        'Ports separated by commas, e.g. 22,80,8000-8100 (blank = common)',
+                    ),
+                    id='ports-input',
                 )
                 with Horizontal(classes='switch-row'):
                     yield Switch(value=True, id='sw-ports')
@@ -337,11 +397,11 @@ class LanScannerApp(App):
                     yield Switch(value=True, id='sw-hostname')
                     yield Label(t('解析主机名', 'Resolve hostnames'))
                 with Horizontal(id='btn-row'):
-                    yield Button(t('▶ 扫描 (s)', '▶ Scan (s)'), variant='primary', id='btn-scan')
-                    yield Button(t('🌐 全部网段 (a)', '🌐 All networks (a)'), id='btn-all')
+                    yield Button(t('▶ 扫描勾选 (s)', '▶ Scan ticked (s)'), variant='primary', id='btn-scan')
+                    yield Button(t('🌐 多网段选择 (a)', '🌐 Subnet picker (a)'), id='btn-all')
             with Vertical(id='main'):
                 yield Static(
-                    t('待机 — 选择网段后按 s 开始扫描', 'Idle — select a network and press s'),
+                    t('待机 — 勾选/输入网段后按 s 同时扫描', 'Idle — tick or type networks, then press s'),
                     id='phase',
                 )
                 yield ProgressBar(total=1, show_eta=False, id='progress')
@@ -410,9 +470,9 @@ class LanScannerApp(App):
                 gateway=localize_value(env['gateway']),
             ))
             net_list = self.query_one('#net-list', ListView)
-            for net in env['networks']:
-                net_list.append(ListItem(Label(describe_network(net))))
             self.networks = list(env['networks'])
+            # 统一按勾选状态渲染（☐/☑），回车可累加勾选多个网段
+            self._refresh_net_list()
 
         self.call_from_thread(apply)
 
@@ -445,80 +505,120 @@ class LanScannerApp(App):
     # ---------- 扫描入口 ----------
 
     def action_start_scan(self) -> None:
-        """按当前选择启动扫描"""
+        """按当前输入/选择启动扫描（输入框可写多个网段，逗号分隔）"""
         text = self.query_one('#net-input', Input).value.strip()
-        if text:
-            self._start_single(text)
-        elif self.selected_network:
-            self._start_single(self.selected_network)
-        else:
+        tokens = split_network_tokens(text) or (
+            list(self._checked_networks)
+            or ([self.selected_network] if self.selected_network else [])
+        )
+        if not tokens:
             self.notify(
-                t('请先选择网段、输入网段，或按 a 扫描全部',
-                  'Select a network, type one, or press a to scan all'),
+                t('请先选择网段、输入一个或多个网段，或按 a 扫描全部',
+                  'Select networks, type one or more, or press a to scan all'),
                 severity='warning',
             )
+            return
+        self._start_multi(tokens)
 
     def action_scan_all(self) -> None:
-        """扫描全部发现的网段（大网段弹窗勾选强制）"""
+        """打开多网段选择器：勾选要同时扫描的网段（大网段可强制全扫描）"""
         if self.scanning:
             self.notify(t('扫描进行中，请等待完成', 'A scan is already running, please wait'),
                         severity='warning')
             return
-        large = [n for n in self.networks if is_large_network(n)]
-        if large:
-            self.push_screen(LargeNetworksModal(large), self._on_large_decided)
-        else:
-            self._run_scan(list(self.networks), set())
-
-    def _on_large_decided(self, force_list: Optional[List[str]]) -> None:
-        if force_list is None:
+        candidates = self._candidate_networks()
+        if not candidates:
+            self.notify(t('未发现网段，请手动输入', 'No networks found, please type one'),
+                        severity='error')
             return
-        self._run_scan(list(self.networks), set(force_list))
+        self.push_screen(
+            LargeNetworksModal(candidates, checked=list(self._checked_networks)),
+            self._on_multi_decided,
+        )
 
-    def _start_single(self, network: str) -> None:
-        """扫描单个网段；大网段先弹确认"""
+    def _candidate_networks(self) -> List[str]:
+        """选择器候选网段：自动发现的网段 + 输入框里手写的网段"""
+        typed = split_network_tokens(self.query_one('#net-input', Input).value)
+        merged = list(self.networks)
+        for net in typed:
+            if net not in merged:
+                merged.append(net)
+        return merged
+
+    def _on_multi_decided(self, decision: Optional[tuple]) -> None:
+        """多网段选择器回调：decision = ([勾选网段], [强制全扫描网段])"""
+        if decision is None:
+            return
+        selected, force = decision
+        if not selected:
+            self.notify(t('请至少勾选一个网段', 'Select at least one network'),
+                        severity='warning')
+            return
+        self._checked_networks = list(selected)
+        self._run_scan(list(selected), set(force))
+
+    def _start_multi(self, networks: List[str]) -> None:
+        """扫描一个或多个网段；含大网段时先确认是否强制全扫描"""
         if self.scanning:
             self.notify(t('扫描进行中，请等待完成', 'A scan is already running, please wait'),
                         severity='warning')
             return
-        try:
-            parse_network(network)
-            self._run_scan([network], set())
-            return
-        except ValueError:
-            pass
 
-        try:
-            total = parse_network(network, allow_large=True).num_addresses
-        except ValueError:
-            self.notify(
-                t('网段表达式无效: {network}', 'Invalid network expression: {network}',
-                  network=network),
-                severity='error',
+        large: List[str] = []
+        for network in networks:
+            try:
+                parse_network(network)
+            except ValueError:
+                try:
+                    parse_network(network, allow_large=True)
+                except ValueError:
+                    self.notify(
+                        t('网段表达式无效: {network}', 'Invalid network expression: {network}',
+                          network=network),
+                        severity='error',
+                    )
+                    return
+                large.append(network)
+
+        if len(networks) == 1 and large:
+            # 单个大网段：沿用精简的“强制全扫描 / 缩小为 /24”确认弹窗
+            self._pending_network = networks[0]
+            total = parse_network(networks[0], allow_large=True).num_addresses
+            self.push_screen(
+                ForceScanModal(t(
+                    '网段 {network} 包含 {total} 个地址，完整扫描可能耗时数分钟。\n是否强制全扫描？',
+                    'Subnet {network} contains {total} addresses; a full scan may take minutes.\n'
+                    'Force a full scan?',
+                    network=networks[0],
+                    total=total,
+                )),
+                self._on_force_decided,
             )
             return
 
-        self._pending_network = network
+        if not large:
+            self._checked_networks = list(networks)
+            self._run_scan(list(networks), set())
+            return
+
+        # 多网段且含大网段：交给勾选弹窗，逐段决定是否强制全扫描
         self.push_screen(
-            ForceScanModal(t(
-                '网段 {network} 包含 {total} 个地址，完整扫描可能耗时数分钟。\n是否强制全扫描？',
-                'Subnet {network} contains {total} addresses; a full scan may take minutes.\n'
-                'Force a full scan?',
-                network=network,
-                total=total,
-            )),
-            self._on_force_decided,
+            LargeNetworksModal(networks, checked=networks),
+            self._on_multi_decided,
         )
 
     def _on_force_decided(self, force: bool) -> None:
+        """单个大网段的强制扫描确认"""
         network = self._pending_network
         self._pending_network = None
         if not network:
             return
-        if force:
-            self._run_scan([network], {network})
-        else:
-            self._run_scan([network], set())
+        self._checked_networks = [network]
+        self._run_scan([network], {network} if force else set())
+
+    def _start_single(self, network: str) -> None:
+        """扫描单个网段（保留的旧入口，等价于 _start_multi([network])）"""
+        self._start_multi([network])
 
     def _run_scan(self, networks: List[str], force_set: Set[str]) -> None:
         """启动后台扫描 worker"""
@@ -530,6 +630,8 @@ class LanScannerApp(App):
             self.notify(t('未发现网段，请手动输入', 'No networks found, please type one'),
                         severity='error')
             return
+        if not self._ports_text_valid():
+            return
 
         self.scanning = True
         self._set_buttons_enabled(False)
@@ -537,16 +639,50 @@ class LanScannerApp(App):
         # TUI 启动后仍可能有模块被延迟导入并新建 logger，这里补齐桥接
         if self._log_handler is not None:
             ensure_tui_log_handler(self._log_handler)
-        self._scan_job(networks, set(force_set))
+        # 开关与输入框必须在 UI 线程读取，扫描线程只拿纯数据
+        self._scan_job(
+            networks,
+            set(force_set),
+            self._switch_value('#sw-ports'),
+            self._switch_value('#sw-hostname'),
+            self.query_one('#ports-input', Input).value.strip(),
+        )
+
+    def _ports_text_valid(self) -> bool:
+        """校验端口输入框（非法时提示并返回 False，避免把脏输入带进扫描线程）"""
+        text = self.query_one('#ports-input', Input).value.strip()
+        if not text:
+            return True
+        try:
+            parse_port_spec(text)
+        except ValueError as e:
+            self.notify(
+                t('端口写法无效: {error}', 'Invalid port expression: {error}', error=e),
+                severity='error',
+            )
+            return False
+        return True
 
     @work(thread=True, exclusive=True, exit_on_error=False)
-    def _scan_job(self, networks: List[str], force_set: Set[str]) -> None:
-        """后台线程：按当前开关构建扫描器并逐网段扫描"""
-        scanner = build_scanner(
-            self.config,
-            scan_ports=self._switch_value('#sw-ports'),
-            resolve_hostnames=self._switch_value('#sw-hostname'),
-        )
+    def _scan_job(
+        self,
+        networks: List[str],
+        force_set: Set[str],
+        scan_ports: bool = True,
+        resolve_hostnames: bool = True,
+        ports_text: str = '',
+    ) -> None:
+        """后台线程：按当前开关构建扫描器，把多个网段合并为一轮并发扫描"""
+        try:
+            scanner = build_scanner(
+                self.config,
+                scan_ports=scan_ports,
+                resolve_hostnames=resolve_hostnames,
+                ports_text=ports_text,
+            )
+        except Exception as e:  # 端口表达式已在 UI 线程校验过，这里只兜底构建异常
+            self.call_from_thread(self.ui_scan_error, str(e))
+            return
         devices = run_scan(
             self, scanner, networks, force_set, self._make_progress_cb()
         )
@@ -557,9 +693,14 @@ class LanScannerApp(App):
     # ---------- 扫描过程 UI 回调（供 worker 跨线程调用） ----------
 
     def ui_network_start(self, network: str) -> None:
-        """单个网段开始扫描"""
+        """一轮扫描开始（network 可能是逗号连接的多个网段）"""
+        count = len(split_network_tokens(network))
         self.query_one('#phase', Static).update(
-            t('开始扫描网段: {network}', 'Scanning network: {network}', network=network)
+            t('开始同时扫描 {count} 个网段: {network}',
+              'Scanning {count} network(s) at once: {network}',
+              count=count, network=network)
+            if count > 1
+            else t('开始扫描网段: {network}', 'Scanning network: {network}', network=network)
         )
         bar = self.query_one('#progress', ProgressBar)
         bar.total = 1
@@ -608,6 +749,7 @@ class LanScannerApp(App):
                 localize_value(device.get('device_type')),
                 localize_value(device.get('hostname')),
                 localize_value(device.get('port_info')),
+                localize_value(device.get('network', '未知')),
             )
             if filter_text and not any(
                 filter_text in str(col).lower() for col in row
@@ -672,7 +814,7 @@ class LanScannerApp(App):
     # ---------- 控件事件 ----------
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        """选择网段后立即询问并扫描"""
+        """回车勾选 / 取消勾选网段（可累加多个，再按 s 同时扫描）"""
         net_list = self.query_one('#net-list', ListView)
         try:
             idx = list(net_list.children).index(event.item)
@@ -680,15 +822,41 @@ class LanScannerApp(App):
             return
         if 0 <= idx < len(self.networks):
             self.selected_network = self.networks[idx]
-            self._start_single(self.selected_network)
+            self._toggle_checked(self.selected_network)
+
+    def _toggle_checked(self, network: str) -> None:
+        """切换某个网段的勾选状态并刷新列表标记
+
+        Args:
+            network: 网段表达式
+        """
+        if network in self._checked_networks:
+            self._checked_networks.remove(network)
+        else:
+            self._checked_networks.append(network)
+        self._refresh_net_list()
+        self.notify(
+            t('已勾选 {count} 个网段，按 s 同时扫描',
+              '{count} network(s) ticked — press s to scan them at once',
+              count=len(self._checked_networks)),
+            timeout=2,
+        )
+
+    def _refresh_net_list(self) -> None:
+        """按当前勾选状态重建左侧网段列表（保持顺序与选中项）"""
+        net_list = self.query_one('#net-list', ListView)
+        net_list.remove_children()
+        for net in self.networks:
+            mark = '☑ ' if net in self._checked_networks else '☐ '
+            net_list.append(ListItem(Label(mark + describe_network(net))))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        """手动输入网段回车"""
+        """手动输入网段回车（支持逗号分隔的多个网段）"""
         if event.input.id != 'net-input':
             return
         text = event.value.strip()
         if text:
-            self._start_single(text)
+            self._start_multi(split_network_tokens(text))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'btn-scan':

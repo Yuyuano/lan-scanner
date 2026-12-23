@@ -18,6 +18,7 @@ Run the full suite and ruff after code changes. Tests use `unittest.mock.patch`;
 |------|--------|
 | `tests/conftest.py` | Adds project root to `sys.path`, pins UI language to `zh` |
 | `test_scanner.py` | Ping / port / ARP units |
+| `test_multi_scan.py` | Port / subnet expression parsing, CLI multi-value flags, port-window scheduling |
 | `test_scanner_pipeline.py` | Orchestration, ARP reuse, large-network force/shrink |
 | `test_security.py` | Export escaping, CSV injection, path traversal, input validation |
 | `test_tui.py` | Headless Textual smoke tests (auto-skip without `textual`) |

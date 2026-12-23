@@ -9,8 +9,19 @@ Textual full-screen interface: environment sidebar, subnet list, progress, log p
 | File | Role |
 |------|------|
 | `app.py` | `LanScannerApp`: screens, CSS, key bindings, modals, table/export actions |
-| `worker.py` | Environment collection, scanner construction, per-subnet scan loop, phase labels |
+| `worker.py` | Environment collection, scanner construction (incl. port expression), one-pass multi-subnet scan, phase labels |
 | `log_bridge.py` | `TUILogHandler` → RichLog; console muting/unmuting helpers |
+
+## Multi-subnet and multi-port UX
+
+- Enter in `#net-list` **ticks** subnets (☑/☐, additive) instead of scanning immediately; `s` starts
+  one merged sweep over the ticked set, `a` opens `LargeNetworksModal` (tick scan + per-large-subnet force).
+- `#net-input` accepts several subnets at once (`split_network_tokens`), `#ports-input` several ports
+  / ranges (`parse_port_spec`, validated on the UI thread before the worker starts).
+- `run_scan()` calls `scanner.scan_networks()` exactly once per run; never loop `scan_network()` here.
+- Result table/detail include the device `network` column so multi-subnet output stays attributable.
+- Read Switch/Input values **on the UI thread** and pass plain data into `@work(thread=True)` methods;
+  widgets must not be queried from scan threads.
 
 ## Threading rules
 

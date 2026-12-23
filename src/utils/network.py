@@ -38,6 +38,28 @@ MAX_HOSTS_PER_NETWORK = 4096
 # 即使显式要求扫描大网段，/15 及更小前缀仍然拒绝，避免资源耗尽。
 MAX_FORCE_HOSTS = 65536
 
+# 端口合法取值上限（IPv4 TCP/UDP 端口号 1-65535）
+MAX_PORT_VALUE = 65535
+
+# 单次扫描允许的端口数量上限（等同全部端口，仅作误输入的兜底保护）
+MAX_PORT_COUNT = 65535
+
+# 端口表达式分隔符：逗号 / 分号 / 空白
+_PORT_SPLIT_RE = re.compile(r'[,;\s]+')
+# 端口范围写法：8000-8100（允许两侧空白）
+_PORT_RANGE_RE = re.compile(r'^(\d{1,5})\s*-\s*(\d{1,5})$')
+
+# 多网段输入分隔符：逗号 / 分号 / 空白 / 换行
+_NETWORK_SPLIT_RE = re.compile(r'[,;，；\s]+')
+
+# 一次多网段扫描允许的不同网段数量上限。每个网段最多 /16（65536 地址），
+# 段数不设上限会让任务总量与内存失去控制；256 段对局域网勘探已绰绰有余。
+MAX_NETWORKS_PER_SCAN = 256
+
+# 一次多网段扫描允许展开的地址总数上限（4 个 /16）。多网段是合并成一个
+# 任务池同时扫描的，地址总量决定内存与耗时，必须有一道总体闸门。
+MAX_TOTAL_HOSTS_PER_SCAN = 262144
+
 _networks_cache: Optional[List[str]] = None
 
 
@@ -327,6 +349,228 @@ def validate_ipv4(value: str) -> str:
         raise ValueError(
             t("无效的IP地址: {value}", "Invalid IP address: {value}", value=repr(value))
         ) from e
+
+
+def _expand_port_chunks(chunks: List[str], strict: bool) -> set:
+    """
+    把端口文本片段展开为端口集合
+
+    Args:
+        chunks: 已按分隔符切开的片段（如 ``['22', '8000-8100']``）
+        strict: True 时非法片段抛 :class:`ValueError`；False 时静默丢弃
+
+    Returns:
+        set: 端口集合（可能为空）
+
+    Raises:
+        ValueError: strict 模式下表达式非法或端口越界
+    """
+    ports: set = set()
+
+    for chunk in chunks:
+        match = _PORT_RANGE_RE.match(chunk)
+        if match:
+            start, end = int(match.group(1)), int(match.group(2))
+            if start > end:
+                if not strict:
+                    continue
+                raise ValueError(
+                    t("端口范围非法: {chunk}（起始端口不能大于结束端口）",
+                      "Invalid port range: {chunk} (start must not exceed end)", chunk=chunk)
+                )
+            candidates = set(range(start, end + 1))
+        elif chunk.isdigit():
+            candidates = {int(chunk)}
+        else:
+            if strict:
+                raise ValueError(
+                    t("端口格式非法: {chunk}", "Invalid port format: {chunk}", chunk=chunk)
+                )
+            continue
+
+        invalid = [p for p in candidates if not 0 < p <= MAX_PORT_VALUE]
+        if invalid:
+            if strict:
+                raise ValueError(
+                    t("端口超出范围: {value}（有效范围 1-{max_port}）",
+                      "Port out of range: {value} (valid 1-{max_port})",
+                      value=min(invalid), max_port=MAX_PORT_VALUE)
+                )
+            candidates = {p for p in candidates if 0 < p <= MAX_PORT_VALUE}
+
+        ports.update(candidates)
+
+    return ports
+
+
+def _split_port_chunks(value: Union[str, Iterable[object]]) -> List[str]:
+    """
+    把端口输入统一切分为文本片段
+
+    列表元素可以是整数（``22``）、字符串（``"22,80"`` / ``"8000-8100"``）
+    或二元组（``(8080, 8090)`` 表示范围）。
+
+    Args:
+        value: 端口表达式
+
+    Returns:
+        List[str]: 非空片段列表
+    """
+    chunks: List[str] = []
+
+    if isinstance(value, str):
+        return [part for part in _PORT_SPLIT_RE.split(value.strip()) if part]
+
+    if isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            if isinstance(item, bool) or item is None:
+                continue
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                chunks.append(f"{item[0]}-{item[1]}")
+            elif isinstance(item, str):
+                chunks.extend(part for part in _PORT_SPLIT_RE.split(item.strip()) if part)
+            else:
+                chunks.append(str(item))
+        return chunks
+
+    text = str(value).strip()
+    return [part for part in _PORT_SPLIT_RE.split(text) if part]
+
+
+def parse_port_spec(value: Union[str, Iterable[object], None], default: Optional[List[int]] = None) -> List[int]:
+    """
+    严格解析端口表达式为去重升序的端口列表（面向用户输入）
+
+    支持同时指定多个端口，以下写法可自由混用::
+
+        "22,80,443"               逗号 / 分号 / 空白分隔
+        "8000-8100"               范围（含两端）
+        "22 80 8080-8090"         空白分隔 + 范围
+        [22, "80", (8080, 8090)]  调用方直接传入列表
+
+    Args:
+        value: 端口表达式（字符串、可迭代对象或 None）
+        default: ``value`` 为空时返回的端口列表；None 表示返回空列表
+
+    Returns:
+        List[int]: 合法端口（升序、去重）
+
+    Raises:
+        ValueError: 表达式非法、端口越界或端口数量超过 MAX_PORT_COUNT
+    """
+    if value is None:
+        return list(default) if default else []
+
+    chunks = _split_port_chunks(value)
+    if not chunks:
+        return list(default) if default else []
+
+    ports = _expand_port_chunks(chunks, strict=True)
+
+    if len(ports) > MAX_PORT_COUNT:
+        raise ValueError(
+            t("端口数量过多: {count}（最多 {max_ports} 个）",
+              "Too many ports: {count} (at most {max_ports})",
+              count=len(ports), max_ports=MAX_PORT_COUNT)
+        )
+
+    return sorted(ports)
+
+
+def sanitize_ports(value: Union[str, Iterable[object], None]) -> List[int]:
+    """
+    宽松解析端口表达式（供扫描器内部复用）
+
+    与 :func:`parse_port_spec` 语法一致，但非法片段（``0``、``70000``、``abc``）
+    静默丢弃而不抛异常：配置文件与旧接口可能带入脏数据，端口扫描不应因此中断。
+    ``None`` 与空输入都返回空列表（由调用方决定默认端口集）。
+
+    Args:
+        value: 端口表达式
+
+    Returns:
+        List[int]: 合法端口（升序、去重）
+    """
+    if value is None:
+        return []
+    return sorted(_expand_port_chunks(_split_port_chunks(value), strict=False))
+
+
+def split_network_tokens(value: Union[str, Iterable[str], None]) -> List[str]:
+    """
+    把多网段输入切分为原始网段文本片段（不做合法性校验）
+
+    分隔符支持逗号（含中文逗号）、分号、空白与换行；列表元素自身也可以
+    再包含分隔符，便于 CLI ``--network a,b`` 与 TUI 输入框共用一套语法。
+
+    Args:
+        value: 网段表达式（字符串、可迭代对象或 None）
+
+    Returns:
+        List[str]: 非空片段（保持输入顺序，未去重、未规范化）
+    """
+    if value is None:
+        return []
+
+    items: List[str] = []
+    if isinstance(value, str):
+        items.append(value)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items.extend(str(item) for item in value if item is not None)
+    else:
+        items.append(str(value))
+
+    tokens: List[str] = []
+    for item in items:
+        tokens.extend(part for part in _NETWORK_SPLIT_RE.split(item.strip()) if part)
+    return tokens
+
+
+def parse_networks(
+    value: Union[str, Iterable[str], None],
+    allow_large: bool = False,
+) -> List[str]:
+    """
+    解析多网段输入为网段表达式列表（多网段并发扫描的入口）
+
+    分隔符支持逗号、分号、空白与换行，可混用 CIDR / 简写 / 单 IP::
+
+        "192.168.1.0/24,10.0.0.0/24"
+        "192.168.1 172.16.0.0/16"
+        ["192.168.1.0/24", "10.3.0.0/16"]
+
+    Args:
+        value: 网段表达式（字符串或列表）；None / 空输入返回空列表
+        allow_large: 是否允许超过 MAX_HOSTS_PER_NETWORK 的大网段
+
+    Returns:
+        List[str]: 规范化后的网段列表（保持输入顺序并去重）
+
+    Raises:
+        ValueError: 任一段表达式非法或超出数量上限
+    """
+    if value is None:
+        return []
+
+    chunks = split_network_tokens(value)
+
+    networks: List[str] = []
+    seen = set()
+    for chunk in chunks:
+        net = parse_network(chunk, allow_large=allow_large)
+        text = str(net)
+        if text not in seen:
+            seen.add(text)
+            networks.append(text)
+
+    if len(networks) > MAX_NETWORKS_PER_SCAN:
+        raise ValueError(
+            t("网段数量过多: {count}（最多 {max_networks} 个）",
+              "Too many networks: {count} (at most {max_networks})",
+              count=len(networks), max_networks=MAX_NETWORKS_PER_SCAN)
+        )
+
+    return networks
 
 
 def parse_network(network: str, allow_large: bool = False) -> ipaddress.IPv4Network:

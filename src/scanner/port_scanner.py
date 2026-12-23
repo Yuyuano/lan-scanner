@@ -6,11 +6,12 @@
 
 import concurrent.futures
 import socket
-from typing import Dict, Iterable, List, Optional, Tuple
+from collections import deque
+from typing import Deque, Dict, Iterable, List, Optional, Tuple
 
 from ..utils.i18n import localize_value, t
 from ..utils.logger import setup_logger
-from ..utils.network import validate_ipv4
+from ..utils.network import sanitize_ports, validate_ipv4
 
 logger = setup_logger(__name__)
 
@@ -67,6 +68,12 @@ class PortScanner:
 
     MAX_WORKERS_LIMIT = 1024
 
+    # 同时在途的任务窗口（workers 的倍数）：端口数量很大时（如 1-65535 × 254 台）
+    # 一次性 submit 会创建上千万个 Future，内存与调度开销都会失控，
+    # 因此按窗口提交，处理完再补，线程池始终满载。
+    INFLIGHT_WINDOW_FACTOR = 16
+    MIN_INFLIGHT_WINDOW = 64
+
     def __init__(self, max_workers: int = 50, timeout: float = 0.5):
         """
         初始化端口扫描器
@@ -121,17 +128,17 @@ class PortScanner:
 
         open_ports: List[int] = []
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = {executor.submit(self.scan_port, ip, port): port for port in normalized_ports}
+        def _collect(ip_addr: str, port: int, is_open: bool) -> None:
+            del ip_addr
+            if is_open:
+                open_ports.append(port)
 
-            for future in concurrent.futures.as_completed(futures):
-                try:
-                    port, is_open = future.result()
-                except Exception as e:  # 单个端口失败不影响整体
-                    logger.debug(t("端口扫描异常 %s: %s", "Port scan error %s: %s"), ip, e)
-                    continue
-                if is_open:
-                    open_ports.append(port)
+        self._run_tasks(
+            ((ip, port) for port in normalized_ports),
+            len(normalized_ports),
+            _collect,
+            workers=self.max_workers,
+        )
 
         return sorted(open_ports)
 
@@ -170,35 +177,85 @@ class PortScanner:
         if not targets or not normalized_ports:
             return results
 
-        tasks = [(ip, port) for ip in targets for port in normalized_ports]
-        workers = max(1, min(int(max_workers), self.MAX_WORKERS_LIMIT, len(tasks)))
+        # 任务量 = 主机数 × 端口数，多网段 + 大端口区间时可达千万级，
+        # 因此用生成器按需产出，绝不物化整个任务列表
+        total_tasks = len(targets) * len(normalized_ports)
+        workers = max(1, min(int(max_workers), self.MAX_WORKERS_LIMIT, total_tasks))
+
+        def _collect(ip: str, port: int, is_open: bool) -> None:
+            if is_open:
+                results[ip].append(port)
+
+        tasks = ((ip, port) for ip in targets for port in normalized_ports)
+        self._run_tasks(tasks, total_tasks, _collect, workers=workers, progress=progress)
+
+        return {ip: sorted(open_ports) for ip, open_ports in results.items()}
+
+    def _run_tasks(
+        self,
+        tasks: Iterable[Tuple[str, int]],
+        total: int,
+        on_result: callable,
+        workers: int,
+        progress: Optional[callable] = None,
+    ) -> None:
+        """
+        在同一个线程池里按窗口执行 (IP, 端口) 任务
+
+        所有主机与所有指定端口共享一个线程池：多个端口、多个网段都是并行扫描的，
+        不再有“每台主机一个池”或“逐个端口串行”的写法。窗口化提交让上千万任务
+        也只占用固定内存。
+
+        Args:
+            tasks: (IP, 端口) 任务迭代器（可以是生成器，按需产出）
+            total: 任务总数（用于进度节流；生成器无法自行给出长度）
+            on_result: 回调 on_result(ip, port, is_open)，在扫描线程之外的主循环执行
+            workers: 并发线程数
+            progress: 可选进度回调 progress(done, total)，节流为约 100 次
+        """
+        if total <= 0:
+            return
+
+        workers = max(1, min(int(workers), self.MAX_WORKERS_LIMIT, total))
+        window = max(self.MIN_INFLIGHT_WINDOW, workers * self.INFLIGHT_WINDOW_FACTOR)
+        window = min(window, total)
+
+        task_iter = iter(tasks)
+        completed = 0
+        progress_step = max(1, total // 100)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {
-                executor.submit(self.scan_port, ip, port): (ip, port)
-                for ip, port in tasks
-            }
+            # 队列里最多驻留 window 个 Future；线程池始终有活可干。
+            # 按提交顺序回收（FIFO）即可保证主循环 O(1)：若改用
+            # ``wait(..., FIRST_COMPLETED)``，每完成一个任务都要重新扫描整个
+            # 在途集合，50 万任务的端口区间会把调度开销放大到分钟级。
+            inflight: Deque[Tuple[concurrent.futures.Future, str]] = deque()
 
-            total = len(tasks)
-            completed = 0
-            progress_step = max(1, total // 100)
-            for future in concurrent.futures.as_completed(futures):
-                ip, _ = futures[future]
+            def _fill() -> None:
+                while len(inflight) < window:
+                    try:
+                        ip, port = next(task_iter)
+                    except StopIteration:
+                        return
+                    inflight.append((executor.submit(self.scan_port, ip, port), ip))
+
+            _fill()
+            while inflight:
+                future, ip = inflight.popleft()
                 try:
                     port, is_open = future.result()
-                except Exception as e:
+                except Exception as e:  # 单个端口失败不影响整体
                     logger.debug(t("端口扫描异常 %s: %s", "Port scan error %s: %s"), ip, e)
+                    _fill()
                     continue
-                if is_open:
-                    results[ip].append(port)
+                on_result(ip, port, is_open)
 
                 completed += 1
                 if progress is not None and (
                     completed % progress_step == 0 or completed == total
                 ):
                     progress(completed, total)
-
-        return {ip: sorted(open_ports) for ip, open_ports in results.items()}
+                _fill()
 
     def scan_batch(self, ips: List[str], ports: Optional[List[int]] = None) -> Dict[str, List[int]]:
         """
@@ -224,6 +281,18 @@ class PortScanner:
             str: 服务名称
         """
         return localize_value(COMMON_PORTS.get(port, f"Port {port}"))
+
+    def effective_ports(self, ports: Optional[List[int]] = None) -> List[int]:
+        """
+        返回本次扫描实际会使用的端口列表（支持多个端口与范围写法）
+
+        Args:
+            ports: 端口列表或表达式；None 表示常见端口全集
+
+        Returns:
+            List[int]: 升序、去重的端口列表
+        """
+        return self._normalize_ports(ports)
 
     def scan_range(self, ip: str, start_port: int = 1, end_port: int = 1024) -> List[int]:
         """
@@ -280,18 +349,10 @@ class PortScanner:
             ports: 端口列表
 
         Returns:
-            List[int]: 合法端口（升序、去重）
+            List[int]: 合法端口（升序、去重）；``None`` 表示常见端口全集。
+                非法项（0、越界、无法解析的文本）静默丢弃，宽松解析逻辑集中在
+                :func:`src.utils.network.sanitize_ports`，与 CLI / TUI 的严格校验共用一套语法。
         """
         if ports is None:
             return sorted(COMMON_PORTS)
-
-        normalized = set()
-        for port in ports:
-            try:
-                value = int(port)
-            except (TypeError, ValueError):
-                continue
-            if 0 < value < 65536:
-                normalized.add(value)
-
-        return sorted(normalized)
+        return sanitize_ports(ports)

@@ -7,6 +7,7 @@ LAN Scanner - 主程序入口（纯命令行模式）
 import argparse
 import sys
 from pathlib import Path
+from typing import List
 
 # 添加项目根目录到路径
 project_root = Path(__file__).parent.parent
@@ -16,58 +17,57 @@ from src import __version__
 from src.scanner import NetworkScanner
 from src.utils import setup_logger, load_config
 from src.utils.i18n import configure_language, localize_value, t
+from src.utils.network import parse_networks, parse_port_spec
 
 logger = setup_logger(__name__)
 
 
 def parse_ports(value: str) -> list:
     """
-    解析端口参数，支持逗号分隔与范围（如 22,80,8000-8100）
+    解析端口参数，支持同时指定多个端口与范围
+
+    兼容 ``22,80,8000-8100``、``22 80``、``22;80`` 等写法。解析逻辑集中在
+    :func:`src.utils.network.parse_port_spec`，与 TUI / 扫描器共用一套语法。
 
     Args:
-        value: 端口表达式
+        value: 端口表达式（字符串或命令行传入的列表）
 
     Returns:
-        list: 端口列表
+        list: 端口列表（升序、去重）
 
     Raises:
         ValueError: 表达式非法
     """
-    ports = set()
+    return parse_port_spec(value)
 
-    for chunk in value.split(','):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
 
-        if '-' in chunk:
-            start_text, end_text = chunk.split('-', 1)
-            try:
-                start, end = int(start_text), int(end_text)
-            except ValueError:
-                raise ValueError(
-                    t("端口格式非法: {chunk}", "Invalid port format: {chunk}", chunk=chunk)
-                ) from None
-            if start > end:
-                raise ValueError(
-                    t("端口范围非法: {chunk}", "Invalid port range: {chunk}", chunk=chunk)
-                )
-            ports.update(range(start, end + 1))
+def _summarize_ports(ports: list, limit: int = 12) -> str:
+    """
+    把端口列表压缩成便于阅读的区间文本
+
+    Args:
+        ports: 升序端口列表
+        limit: 最多展示的条目数，超出部分折叠为 “… (+n)”
+
+    Returns:
+        str: 形如 ``22, 80, 8000-8100`` 的文本
+    """
+    if not ports:
+        return t("无", "none")
+
+    spans: List[List[int]] = []
+    for port in ports:
+        if spans and port == spans[-1][1] + 1:
+            spans[-1][1] = port
         else:
-            try:
-                ports.add(int(chunk))
-            except ValueError:
-                raise ValueError(
-                    t("端口格式非法: {chunk}", "Invalid port format: {chunk}", chunk=chunk)
-                ) from None
+            spans.append([port, port])
 
-    invalid = [p for p in ports if not 0 < p < 65536]
-    if invalid or not ports:
-        raise ValueError(
-            t("端口超出范围: {value}", "Port out of range: {value}", value=value)
+    parts = [str(a) if a == b else f"{a}-{b}" for a, b in spans[:limit]]
+    if len(spans) > limit:
+        parts.append(
+            t("… (+{n} 段)", "… (+{n} more)", n=len(spans) - limit)
         )
-
-    return sorted(ports)
+    return ', '.join(parts)
 
 
 def _configure_language_from_argv() -> None:
@@ -99,12 +99,18 @@ def parse_args():
 示例:
   lan-scanner                          # 自动扫描所有网段
   lan-scanner --network 192.168.1.0/24 # 指定网段扫描
+  lan-scanner --network 192.168.1.0/24 10.0.0.0/24   # 多个网段同时扫描
+  lan-scanner -p 22,80,443,3389          # 同时扫描多个指定端口
+  lan-scanner -p 1-1024,8080-8100        # 端口范围
   lan-scanner --network 10.3.0.0/16 --force  # 强制扫描 /16 大网段
         """,
             """
 Examples:
   lan-scanner                          # scan all detected networks
   lan-scanner --network 192.168.1.0/24 # scan a specific network
+  lan-scanner --network 192.168.1.0/24 10.0.0.0/24   # scan several subnets at once
+  lan-scanner -p 22,80,443,3389          # scan several ports at once
+  lan-scanner -p 1-1024,8080-8100        # port ranges
   lan-scanner --network 10.3.0.0/16 --force  # force-scan a large /16 network
         """,
         ),
@@ -112,15 +118,27 @@ Examples:
 
     parser.add_argument(
         "-n", "--network",
-        help=t("指定扫描网段 (例如: 192.168.1.0/24)", "Network to scan (e.g. 192.168.1.0/24)"),
+        help=t(
+            "指定扫描网段，可同时给出多个 (例如: 192.168.1.0/24 10.0.0.0/24，"
+            "或 192.168.1.0/24,10.0.0.0/24)",
+            "Network(s) to scan at once (e.g. 192.168.1.0/24 10.0.0.0/24, "
+            "or a comma-separated list)",
+        ),
         type=str,
+        nargs='+',
+        action='extend',
         default=None
     )
 
     parser.add_argument(
         "-p", "--ports",
-        help=t("指定扫描端口 (例如: 22,80,443 或 8000-8100)", "Ports to scan (e.g. 22,80,443 or 8000-8100)"),
+        help=t(
+            "指定扫描端口，可同时给出多个 (例如: -p 22,80,443 或 -p 8000-8100 3389)",
+            "Port(s) to scan at once (e.g. -p 22,80,443 or -p 8000-8100 3389)",
+        ),
         type=str,
+        nargs='+',
+        action='extend',
         default=None
     )
 
@@ -208,7 +226,7 @@ def print_banner():
 
 
 def run_scan(args, config):
-    """执行扫描"""
+    """执行扫描（支持多个网段与多个端口同时扫描）"""
     scanner_config = config.get('scanner', {})
 
     ports = parse_ports(args.ports) if args.ports else scanner_config.get('common_ports')
@@ -231,17 +249,35 @@ def run_scan(args, config):
     print(t("🚪 默认网关: {gateway}", "🚪 Default gateway: {gateway}",
             gateway=localize_value(scanner.gateway)))
 
+    effective_ports = scanner.effective_ports()
+    if effective_ports:
+        print(t("🔌 同时扫描 {count} 个端口: {ports}",
+                "🔌 Scanning {count} port(s) at once: {ports}",
+                count=len(effective_ports),
+                ports=_summarize_ports(effective_ports)))
+
     # 执行扫描
     if args.network:
-        print(t("\n📡 扫描网段: {network}", "\n📡 Scanning network: {network}", network=args.network))
+        targets = parse_networks(args.network, allow_large=bool(args.force))
+        if len(targets) > 1:
+            print(t("\n📡 同时扫描 {count} 个网段: {networks}",
+                    "\n📡 Scanning {count} network(s) at once: {networks}",
+                    count=len(targets), networks=', '.join(targets)))
+        else:
+            print(t("\n📡 扫描网段: {network}", "\n📡 Scanning network: {network}",
+                    network=targets[0]))
         if args.force:
             print(t("⚠️  已启用强制扫描，大网段可能耗时数分钟",
                     "⚠️  Force scan enabled; a large network may take several minutes"))
-        devices = scanner.scan_network(args.network, force=args.force)
+        devices = scanner.scan_networks(
+            targets, force_networks=targets if args.force else None
+        )
     else:
         print(t("\n📡 发现 {count} 个网段:", "\n📡 Found {count} network(s):", count=len(networks)))
         for net in networks:
             print(f"   - {net}")
+        print(t("♻️  所有网段合并为一轮并发扫描（共享 Ping / ARP / 端口线程池）",
+                "♻️  All networks are swept in one concurrent pass (shared ping / ARP / port pools)"))
         devices = scanner.scan_all_networks()
 
     # 显示结果

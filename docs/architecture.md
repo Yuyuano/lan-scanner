@@ -23,9 +23,9 @@ src/
 │   ├── worker.py           # 后台线程编排：环境信息、扫描、阶段文案
 │   └── log_bridge.py       # logging → RichLog 桥接 + 控制台日志隔离
 ├── scanner/
-│   ├── network_scanner.py  # 五阶段扫描编排（ping → ARP → 端口 → 主机名 → 分析）
+│   ├── network_scanner.py  # 五阶段扫描编排（ping → ARP → 端口 → 主机名 → 分析），支持多网段合并扫描
 │   ├── ping_scanner.py     # 原生 ICMP（Windows iphlpapi），失败回退 ping 子进程
-│   ├── port_scanner.py     # TCP connect_ex；scan_many 使用单一共享线程池
+│   ├── port_scanner.py     # TCP connect_ex；scan_many 单一共享线程池 + 窗口化提交
 │   └── arp_scanner.py      # 整表读取 ARP + 子网过滤
 ├── analyzer/
 │   ├── mac_analyzer.py     # MAC → 厂商：规范化 → 虚拟/随机判断 → OUI 索引
@@ -46,10 +46,12 @@ src/
 ## 3. 扫描数据流
 
 ```
-NetworkScanner.scan_network(on_progress)
+NetworkScanner.scan_networks([网段...], on_progress)   # scan_network() 是其单段特例
+  → _plan_networks()                    解析/去重/上限校验（段数、地址总量）
+  → _merge_hosts()                      多个网段的地址合并为一个任务集合
   → PingScanner.scan_hosts()            批量存活检测（大网段自动提高并发）
   → get_arp_table()                     整张 ARP 表只读一次
-  → PortScanner.scan_many()             所有 (IP, 端口) 进入同一个线程池
+  → PortScanner.scan_many()             所有 (IP, 端口) 进入同一个线程池（多端口并行）
   → resolve_hostnames()                 固定线程数 + 整体超时预算
   → MacAnalyzer.get_vendor()            OUI / 虚拟化 / 随机 MAC 判定
   → DeviceAnalyzer.get_type()           设备类型
@@ -58,7 +60,16 @@ NetworkScanner.scan_network(on_progress)
 
 `on_progress(phase, done, total)` 的可选回调驱动 TUI 进度条；`phase ∈ ping / arp / ports / hostname / analyze`。
 
-**大网段**：默认单网段上限 4096 主机；显式强制扫描可放宽到 `/16`（`MAX_FORCE_HOSTS`）。入口：CLI `--force`、`scan_network(force=True)`、TUI 确认弹窗。
+**多网段**：多个网段不是逐段串行扫描，而是合并成**一轮**扫描：地址去重后共享同一个 Ping 批次、
+同一次 ARP 表读取与同一个端口线程池，因此段数增加不会重复付出固定开销。结果中每台设备带
+`network` 字段标注来源网段。总量约束：`MAX_NETWORKS_PER_SCAN`（段数）与
+`MAX_TOTAL_HOSTS_PER_SCAN`（合并后的地址数）。
+
+**端口**：`-p/--ports` 与 TUI 端口框支持逗号 / 分号 / 空白分隔的多个端口及范围
+（`22,80,8000-8100`）；所有 (IP, 端口) 组合进入同一线程池，任务按窗口产出（生成器），
+因此「同时扫描大量端口」不会物化上千万任务对象。
+
+**大网段**：默认单网段上限 4096 主机；显式强制扫描可放宽到 `/16`（`MAX_FORCE_HOSTS`）。入口：CLI `--force`、`scan_network(force=True)`、`scan_networks(force_networks=[...])`、TUI 多网段选择器（每段独立「强制」开关）。
 
 ## 4. TUI 线程模型
 

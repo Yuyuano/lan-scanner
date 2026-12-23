@@ -29,6 +29,7 @@ FAKE_DEVICE = {
     'hostname': 'probe',
     'open_ports': [80],
     'port_info': '80',
+    'network': '192.168.1.0/24',
 }
 
 
@@ -188,7 +189,7 @@ class TestTUIScanIsolation:
                 return [dict(FAKE_DEVICE)]
 
             mock_scanner = MagicMock()
-            mock_scanner.scan_network.side_effect = fake_scan
+            mock_scanner.scan_networks.side_effect = fake_scan
 
             with patch('src.tui.app.collect_environment', return_value=env), \
                  patch('src.tui.app.build_scanner', return_value=mock_scanner), \

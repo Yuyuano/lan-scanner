@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 [![CI](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml)
 
-**v1.1.2** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
+**v1.2.0** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
 
 ---
 
@@ -23,8 +23,8 @@ LAN Scanner is a LAN device discovery tool that ships both as a **Textual full-s
 | Basic scan | ✅ | IP address, MAC address, hostname |
 | MAC vendor lookup | ✅ | 980+ built-in OUI entries; IEEE data override; random / private MAC detection |
 | Device type detection | ✅ | Automatic classification (virtual machine, router, phone, ...) |
-| Port scan | ✅ | 40+ common ports, batched through one shared thread pool (`scan_many`) |
-| Multi-subnet scan | ✅ | Auto-discovers all local subnets; large subnets require confirmation before a forced full scan |
+| Port scan | ✅ | Any number of specified ports at once (`22,80,8000-8100`), all (IP, port) pairs in one shared pool |
+| Multi-subnet scan | ✅ | Scan several subnets **simultaneously** (one merged sweep); auto-discovers all local subnets; large subnets need confirmation before a forced full scan |
 | Reports | ✅ | CSV / JSON / HTML / Markdown, escaped against injection |
 | Internationalization | ✅ | Auto-detects the system UI language; override via env / config / CLI |
 | Windows installer | ✅ | Inno Setup 7 wizard (Chinese / English), per-user or all-users install, Start-menu shortcut, optional desktop icon, uninstall entry |
@@ -105,6 +105,10 @@ python tui.py
 
 # 4) Scriptable CLI (no prompts)
 python -m src.main --network 192.168.1.0/24
+python -m src.main --network 192.168.1.0/24 10.0.0.0/24 172.16.0.0/24   # several subnets at once
+python -m src.main -n 192.168.1.0/24,10.0.0.0/24                        # comma-separated works too
+python -m src.main -p 22,80,443,3389                                    # several ports at once
+python -m src.main -p 1-1024,8080-8100                                  # port ranges
 python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 python -m src.main --network 192.168.1.0/24 --lang en
@@ -113,16 +117,20 @@ python -m src.main --network 192.168.1.0/24 --lang en
 python run.py
 ```
 
-TUI shortcuts: `s` scan the selected subnet, `a` scan all subnets, `e` export, `f` filter, `q` quit.
-Selecting a subnet larger than the default host cap (e.g. `/16`) opens a confirmation modal
+TUI shortcuts: `Enter` ticks a subnet (additive, ☑/☐), `s` scans every ticked subnet in one merged
+sweep, `a` opens the subnet picker, `e` export, `f` filter, `q` quit.
+Type several subnets into the subnet box separated by commas to scan them together; the port box
+accepts the same grammar plus ranges (`22,80,8000-8100`) — leave it empty for the configured
+common ports. A subnet larger than the default host cap (e.g. `/16`) opens a confirmation modal
 before the forced full scan.
 
 ### ⌨️ TUI shortcuts
 
 | Key | Action |
 |-----|--------|
-| `s` | Scan the selected subnet |
-| `a` | Scan all discovered subnets |
+| `Enter` | Tick / untick the highlighted subnet (additive multi-select) |
+| `s` | Scan all ticked subnets simultaneously |
+| `a` | Open the subnet picker (tick subnets, force-scan large ones) |
 | `e` | Export the current result table |
 | `f` | Filter the result table |
 | `q` | Quit |
@@ -322,8 +330,8 @@ Publish a release:
 ```bash
 # 1) bump __version__ in src/__init__.py and update README / CHANGELOG
 # 2) commit, tag and push
-git tag v1.1.2
-git push origin v1.1.2
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 ### 🛡️ TUI log isolation
@@ -360,7 +368,7 @@ At runtime, `config/mac_vendor.db` takes precedence over the embedded table.
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.2
+🌐 LAN Scanner v1.2.0
    LAN device discovery tool
    Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan
 ====================================================================================
@@ -405,7 +413,7 @@ green. CI enforces the same checks.
 
 - Author: 小特 (Yuyuan / Yuyuano)
 - Repository: https://github.com/Yuyuano/lan-scanner
-- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06 · v1.1.2: 2026-12-07
+- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06 · v1.1.2: 2026-12-07 · v1.2.0: 2026-12-23
 
 ---
 
@@ -424,8 +432,8 @@ LAN Scanner 是一款局域网设备探测工具，同时提供 **Textual 全屏
 | 基础扫描 | ✅ | IP 地址、MAC 地址、主机名 |
 | MAC 厂商识别 | ✅ | 内置 980+ OUI；支持 IEEE 全量数据覆盖、随机 MAC 识别 |
 | 设备类型识别 | ✅ | 自动分类（虚拟机、路由器、手机等） |
-| 端口扫描 | ✅ | 检测 40+ 常见端口，单一共享线程池批量并发（`scan_many`） |
-| 跨网段扫描 | ✅ | 自动发现所有本地网段；大网段确认后强制全扫描 |
+| 端口扫描 | ✅ | 可同时扫描任意多个指定端口（如 `22,80,8000-8100`），所有 (IP, 端口) 任务共用单一线程池 |
+| 跨网段扫描 | ✅ | 多个网段**同时**扫描（合并为一轮并发扫描）；自动发现所有本地网段；大网段确认后强制全扫描 |
 | 报告生成 | ✅ | CSV / JSON / HTML / Markdown，已做转义防注入 |
 | 国际化（i18n） | ✅ | 自动识别系统界面语言，支持环境变量 / 配置 / CLI 切换 |
 | Windows 安装包 | ✅ | Inno Setup 7 向导（中 / 英），支持当前用户或所有用户安装、开始菜单快捷方式、可选桌面图标、卸载入口 |
@@ -501,6 +509,10 @@ python tui.py
 
 # 4) 命令行（无交互，适合脚本 / 自动化）
 python -m src.main --network 192.168.1.0/24
+python -m src.main --network 192.168.1.0/24 10.0.0.0/24 172.16.0.0/24   # 多个网段同时扫描
+python -m src.main -n 192.168.1.0/24,10.0.0.0/24                        # 逗号分隔同样支持
+python -m src.main -p 22,80,443,3389                                    # 同时扫描多个端口
+python -m src.main -p 1-1024,8080-8100                                  # 端口范围
 python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 python -m src.main --network 192.168.1.0/24 --lang zh
@@ -509,15 +521,19 @@ python -m src.main --network 192.168.1.0/24 --lang zh
 python run.py
 ```
 
-TUI 快捷键：`s` 扫描选中网段、`a` 扫描全部网段、`e` 导出、`f` 过滤、`q` 退出。
+TUI 快捷键：`回车` 勾选网段（可累加多个，☑/☐ 标记）、`s` 把勾选的所有网段合并为
+一轮同时扫描、`a` 打开多网段选择器、`e` 导出、`f` 过滤、`q` 退出。
+网段输入框支持逗号分隔的多个网段；端口输入框支持多个端口与范围
+（如 `22,80,8000-8100`），留空则使用配置的常见端口。
 选择超过默认上限的大网段（如 `/16`）时会弹窗确认强制全扫描。
 
 ### ⌨️ TUI 快捷键
 
 | 按键 | 作用 |
 |------|------|
-| `s` | 扫描当前选中的网段 |
-| `a` | 扫描全部已发现的网段 |
+| `回车` | 勾选 / 取消勾选当前网段（可累加多个） |
+| `s` | 同时扫描所有勾选的网段 |
+| `a` | 打开多网段选择器（勾选网段，大网段可强制全扫描） |
 | `e` | 导出当前结果表 |
 | `f` | 过滤结果表 |
 | `q` | 退出程序 |
@@ -712,8 +728,8 @@ python build_macos.py --skip-build --no-sign
 ```bash
 # 1) 修改 src/__init__.py 的 __version__，同步 README / CHANGELOG
 # 2) 提交后打标签并推送
-git tag v1.1.2
-git push origin v1.1.2
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 ### 🛡️ TUI 日志隔离
@@ -748,7 +764,7 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.1.2
+🌐 LAN Scanner v1.2.0
    局域网设备探测工具
    支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描
 ====================================================================================
@@ -793,4 +809,4 @@ CI 会执行同样的检查。
 
 - 作者：小特（Yuyuan / Yuyuano）
 - 仓库：https://github.com/Yuyuano/lan-scanner
-- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06 · v1.1.2：2026-12-07
+- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06 · v1.1.2：2026-12-07 · v1.2.0：2026-12-23

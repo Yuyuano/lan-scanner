@@ -18,7 +18,12 @@ from src.scanner import NetworkScanner
 from src.utils.export import Exporter
 from src.utils.i18n import configure_language, localize_value, t
 from src.utils.logger import setup_logger
-from src.utils.network import parse_network, shrink_network
+from src.utils.network import (
+    parse_network,
+    parse_port_spec,
+    shrink_network,
+    split_network_tokens,
+)
 
 logger = setup_logger(__name__)
 
@@ -162,10 +167,11 @@ def is_large_network(network):
 
 
 def choose_network(scanner):
-    """让用户选择扫描模式"""
+    """让用户选择扫描模式（指定网段时可一次输入多个，逗号分隔）"""
     print(t("\n📡 扫描模式:", "\n📡 Scan mode:"))
     print(t("   [1] 自动扫描所有网段", "   [1] Scan all detected networks automatically"))
-    print(t("   [2] 指定网段扫描", "   [2] Scan a specified network"))
+    print(t("   [2] 指定网段扫描（逗号分隔可同时扫描多个）",
+            "   [2] Scan specified network(s); use commas to scan several at once"))
 
     while True:
         choice = input(t("\n请选择 (1/2): ", "\nSelect (1/2): ")).strip()
@@ -179,15 +185,19 @@ def choose_network(scanner):
             print(t("\n📡 发现以下网段:", "\n📡 Detected networks:"))
             for i, net in enumerate(networks, 1):
                 print(f"   [{i}] {describe_network(net)}")
+            print(t("   [m] 同时扫描以上全部网段（合并为一轮并发扫描）",
+                    "   [m] Scan all of the above at once (merged into one sweep)"))
             print(t("   [0] 手动输入网段", "   [0] Enter a network manually"))
             while True:
                 sub = input(t("\n请选择网段编号，或输入自定义网段: ",
                               "\nSelect a network number, or enter a custom network: ")).strip()
                 if sub == "0":
-                    custom = input(t("请输入网段 (例如 192.168.1.0/24): ",
-                                     "Enter network (e.g. 192.168.1.0/24): ")).strip()
+                    custom = input(t("请输入网段 (例如 192.168.1.0/24，多个用逗号分隔): ",
+                                     "Enter network(s), comma-separated (e.g. 192.168.1.0/24,10.0.0.0/24): ")).strip()
                     if custom:
                         return custom
+                elif sub.lower() == "m":
+                    return ','.join(networks)
                 elif sub.isdigit():
                     idx = int(sub) - 1
                     if 0 <= idx < len(networks):
@@ -195,6 +205,35 @@ def choose_network(scanner):
                 print(t("⚠️  输入无效，请重试", "⚠️  Invalid input, please try again"))
         else:
             print(t("⚠️  请输入 1 或 2", "⚠️  Please enter 1 or 2"))
+
+
+def choose_ports():
+    """
+    让用户指定要同时扫描的端口
+
+    Returns:
+        Optional[list]: 端口列表；None 表示使用配置文件的常见端口
+    """
+    print(t("\n🔌 端口扫描:", "\n🔌 Port scan:"))
+    print(t("   [回车] 使用默认常见端口", "   [Enter] use the default common ports"))
+    print(t("   [n] 不扫描端口", "   [n] skip port scanning"))
+    print(t("   或直接输入多个端口，如 22,80,443 或 8000-8100",
+            "   or type ports directly, e.g. 22,80,443 or 8000-8100"))
+
+    while True:
+        raw = input(t("请选择: ", "Choice: ")).strip()
+        if not raw:
+            return None
+        if raw.lower() == 'n':
+            return []
+        try:
+            ports = parse_port_spec(raw)
+        except ValueError as e:
+            print(t("⚠️  {error}，请重试", "⚠️  {error}, try again", error=e))
+            continue
+        print(t("✅ 将同时扫描 {count} 个端口", "✅ Will scan {count} port(s) at once",
+                count=len(ports)))
+        return ports
 
 
 def choose_export(devices, exporter):
@@ -245,45 +284,56 @@ def choose_export(devices, exporter):
 
 def scan_chosen_network(scanner, network):
     """
-    扫描用户指定的网段；遇到过大网段（如 /16）时询问是否强制扫描
+    扫描用户指定的一个或多个网段；遇到过大网段（如 /16）时询问是否强制扫描
+
+    多个网段合并为一轮并发扫描（共享 Ping 批次、一次 ARP 表读取、一个端口线程池），
+    不再是逐段串行。
 
     Args:
         scanner: NetworkScanner 实例
-        network: 网段表达式
+        network: 网段表达式（可用逗号 / 分号 / 空白分隔多个网段）
 
     Returns:
         list: 设备列表
     """
-    try:
-        parse_network(network)
-        return scanner.scan_network(network)
-    except ValueError:
-        pass
-
-    # 表达式本身非法时 shrink_network 返回 None，直接向上抛错
-    if shrink_network(network, 24) is None:
+    tokens = split_network_tokens(network)
+    if not tokens:
         raise ValueError(t("无效网段: {network!r}", "Invalid network: {network!r}", network=network))
 
-    try:
-        full_net = parse_network(network, allow_large=True)
-    except ValueError as e:
-        # 超过强制扫描上限（大于 /16），仍按默认行为缩小为 /24
-        print(t("⚠️  {error}，将缩小为 /24 扫描", "⚠️  {error}; shrinking to /24 scan", error=e))
-        return scanner.scan_network(network, shrink_large=True)
+    force_networks = []
+    for token in tokens:
+        try:
+            parse_network(token)
+            continue
+        except ValueError:
+            pass
 
-    answer = input(
-        t("⚠️  网段 {network} 包含 {count} 个地址，完整扫描可能耗时数分钟。是否强制扫描? (y/N): ",
-          "⚠️  Network {network} has {count} addresses; a full scan may take several minutes. "
-          "Force scan? (y/N): ",
-          network=full_net, count=full_net.num_addresses)
-    ).strip().lower()
-    if answer == 'y':
-        print(t("⚠️  已启用强制扫描，Ping 进度会定期输出",
-                "⚠️  Force scan enabled; ping progress will be reported periodically"))
-        return scanner.scan_network(network, force=True)
+        # 表达式本身非法时 shrink_network 返回 None，直接向上抛错
+        if shrink_network(token, 24) is None:
+            raise ValueError(t("无效网段: {network!r}", "Invalid network: {network!r}", network=token))
 
-    print(t("已保持默认行为：缩小为 /24 扫描", "Keeping default behavior: shrinking to /24 scan"))
-    return scanner.scan_network(network, shrink_large=True)
+        try:
+            full_net = parse_network(token, allow_large=True)
+        except ValueError as e:
+            # 超过强制扫描上限（大于 /16），仍按默认行为缩小为 /24
+            print(t("⚠️  {error}，将缩小为 /24 扫描", "⚠️  {error}; shrinking to /24 scan", error=e))
+            continue
+
+        answer = input(
+            t("⚠️  网段 {network} 包含 {count} 个地址，完整扫描可能耗时数分钟。是否强制扫描? (y/N): ",
+              "⚠️  Network {network} has {count} addresses; a full scan may take several minutes. "
+              "Force scan? (y/N): ",
+              network=full_net, count=full_net.num_addresses)
+        ).strip().lower()
+        if answer == 'y':
+            print(t("⚠️  已启用强制扫描，Ping 进度会定期输出",
+                    "⚠️  Force scan enabled; ping progress will be reported periodically"))
+            force_networks.append(token)
+        else:
+            print(t("已保持默认行为：{network} 将缩小为 /24 扫描",
+                    "Keeping default behavior: {network} will be shrunk to a /24 scan", network=token))
+
+    return scanner.scan_networks(tokens, force_networks=force_networks, shrink_large=True)
 
 
 def ask_force_large_networks(networks):
@@ -328,8 +378,12 @@ def main():
 
     print_banner()
 
-    # 创建扫描器
-    scanner = NetworkScanner(max_workers=100, timeout=1.0, scan_ports=True)
+    # === 1. 选择要同时扫描的端口 ===
+    ports = choose_ports()
+    scan_ports = ports is None or bool(ports)
+
+    # 创建扫描器（ports=None 表示使用配置文件的常见端口）
+    scanner = NetworkScanner(max_workers=100, timeout=1.0, scan_ports=scan_ports, ports=ports)
     exporter = Exporter()
 
     print(t("\n📍 本机 IP: {ip}", "\n📍 Local IP: {ip}", ip=scanner.local_ip))
@@ -342,7 +396,14 @@ def main():
     # === 2. 执行扫描 ===
     start_time = time.time()
     if network:
-        print(t("\n📡 扫描网段: {network}", "\n📡 Scanning network: {network}", network=network))
+        tokens = split_network_tokens(network)
+        if len(tokens) > 1:
+            print(t("\n📡 同时扫描 {count} 个网段: {networks}",
+                    "\n📡 Scanning {count} network(s) at once: {networks}",
+                    count=len(tokens), networks=', '.join(tokens)))
+        else:
+            print(t("\n📡 扫描网段: {network}", "\n📡 Scanning network: {network}",
+                    network=tokens[0]))
         devices = scan_chosen_network(scanner, network)
     else:
         networks = scanner.get_networks()

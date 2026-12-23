@@ -35,6 +35,8 @@ python tui.py
 
 # 命令行（无交互）
 python -m src.main --network 192.168.1.0/24
+python -m src.main --network 192.168.1.0/24 10.0.0.0/24   # 多个网段同时扫描
+python -m src.main -n 192.168.1.0/24,10.0.0.0/24 -p 22,80,443   # 指定多个端口
 python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 
@@ -189,14 +191,14 @@ $env:INNO_SETUP_DIR = 'D:\Inno Setup 7'
 手动调试脚本（不推荐，版本号需自己传）：
 
 ```powershell
-& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.1.2 /DAppVersionNumeric=1.1.2.0 `
+& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.2.0 /DAppVersionNumeric=1.2.0.0 `
   installer\lan-scanner.iss
 ```
 
 验证安装包（静默安装到临时目录，检查文件 / 快捷方式 / 卸载入口，再静默卸载）：
 
 ```powershell
-$setup = 'dist\installer\LAN-Scanner-1.1.2-Setup.exe'
+$setup = 'dist\installer\LAN-Scanner-1.2.0-Setup.exe'
 $target = 'D:\__lan_scanner_install_test'
 Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES',
   '/NORESTART','/CURRENTUSER',"/DIR=$target" -Wait

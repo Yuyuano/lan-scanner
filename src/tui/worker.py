@@ -8,7 +8,14 @@ from typing import Dict, List, Optional, Sequence, Set
 from ..scanner import NetworkScanner
 from ..utils.config import load_config
 from ..utils.i18n import t
-from ..utils.network import get_gateway, get_local_ip, get_networks, parse_network
+from ..utils.network import (
+    get_gateway,
+    get_local_ip,
+    get_networks,
+    parse_network,
+    parse_port_spec,
+    split_network_tokens,
+)
 
 # 扫描阶段 -> 中英双语文案（t() 参数顺序：中文在前、英文在后）
 _PHASE_LABELS = {
@@ -111,6 +118,7 @@ def build_scanner(
     config: Dict,
     scan_ports: bool,
     resolve_hostnames: bool,
+    ports_text: Optional[str] = None,
 ) -> NetworkScanner:
     """
     按当前界面开关与配置构建 NetworkScanner（每次扫描新建，开关即时生效）
@@ -119,11 +127,17 @@ def build_scanner(
         config: load_tui_config 返回的配置
         scan_ports: 是否扫描端口
         resolve_hostnames: 是否解析主机名
+        ports_text: 自定义端口表达式（如 ``22,80,8000-8100``）；
+            空值表示使用配置文件的常见端口列表
 
     Returns:
         NetworkScanner: 扫描器实例
+
+    Raises:
+        ValueError: ``ports_text`` 非法
     """
     scanner_cfg = config.get('scanner', {})
+    ports = parse_port_spec(ports_text) if (ports_text or '').strip() else scanner_cfg.get('common_ports')
     return NetworkScanner(
         max_workers=scanner_cfg.get('max_workers', 100),
         timeout=scanner_cfg.get('ping_timeout', 1),
@@ -131,7 +145,7 @@ def build_scanner(
         resolve_hostnames=resolve_hostnames,
         hostname_timeout=scanner_cfg.get('hostname_timeout', 3),
         port_timeout=scanner_cfg.get('port_timeout', 0.5),
-        ports=scanner_cfg.get('common_ports'),
+        ports=ports,
     )
 
 
@@ -143,7 +157,11 @@ def run_scan(
     on_progress: Optional[callable],
 ) -> Optional[List[Dict]]:
     """
-    在后台线程逐网段执行扫描并按 IP 去重
+    在后台线程执行多网段并发扫描
+
+    多个网段合并为一轮扫描（共享 Ping 批次、一次 ARP 表读取、一个端口线程池
+    与一批主机名解析），不再逐段串行等待。网段之间的执行并行度由
+    :meth:`NetworkScanner.scan_networks` 的共享线程池保证。
 
     Args:
         app: LanScannerApp 实例（通过 call_from_thread 更新 UI）
@@ -155,20 +173,22 @@ def run_scan(
     Returns:
         Optional[List[Dict]]: 设备列表；出错时返回 None 并已通知 UI
     """
+    tokens = split_network_tokens(networks)
+    if not tokens:
+        app.call_from_thread(
+            app.ui_scan_error, t('未发现可扫描的网段', 'No network to scan')
+        )
+        return None
+
     force_set = set(force_networks or ())
-    merged: Dict[str, dict] = {}
     try:
-        for net in networks:
-            app.call_from_thread(app.ui_network_start, net)
-            devices = scanner.scan_network(
-                net,
-                shrink_large=True,
-                force=net in force_set,
-                on_progress=on_progress,
-            )
-            for device in devices:
-                merged.setdefault(device['ip'], device)
+        app.call_from_thread(app.ui_network_start, ', '.join(tokens))
+        return scanner.scan_networks(
+            tokens,
+            force_networks=force_set,
+            shrink_large=True,
+            on_progress=on_progress,
+        )
     except Exception as e:
         app.call_from_thread(app.ui_scan_error, str(e))
         return None
-    return list(merged.values())

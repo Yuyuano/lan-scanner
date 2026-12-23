@@ -12,10 +12,11 @@
 5. 统一做厂商/设备类型分析（OUI 查询带缓存）。
 """
 
+import ipaddress
 import re
 import socket
 import unicodedata
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from ..analyzer import DeviceAnalyzer, MacAnalyzer
 from ..utils.i18n import localize_value, t
@@ -23,13 +24,16 @@ from ..utils.logger import setup_logger
 from ..utils.mac import normalize_mac
 from ..utils.network import (
     MAX_HOSTS_PER_NETWORK,
-    expand_hosts,
+    MAX_NETWORKS_PER_SCAN,
+    MAX_TOTAL_HOSTS_PER_SCAN,
     get_gateway,
     get_local_ip,
     get_mac_address,
     get_networks,
     parse_network,
     resolve_hostnames,
+    sanitize_ports,
+    split_network_tokens,
     shrink_network,
     validate_ipv4,
 )
@@ -65,7 +69,8 @@ class NetworkScanner:
             timeout: Ping超时时间
             scan_ports: 是否扫描端口
             config_path: 配置文件路径（保留参数，当前由调用方加载）
-            ports: 自定义端口列表，默认使用常见端口
+            ports: 自定义端口，支持列表或 ``"22,80,8000-8100"`` 表达式，
+                留空使用常见端口
             resolve_hostnames: 是否反向解析主机名
             hostname_timeout: 主机名解析整体超时（秒）
             port_timeout: 端口连接超时（秒）
@@ -73,7 +78,9 @@ class NetworkScanner:
         self.max_workers = max(1, min(int(max_workers), 1024))
         self.timeout = max(0.1, float(timeout))
         self.scan_ports = scan_ports
-        self.ports = list(ports) if ports else None
+        # 端口既可以是列表，也可以是 "22,80,8000-8100" 这样的表达式；
+        # 解析后为空时回退为常见端口集合（由 _normalize_ports(None) 决定）
+        self.ports = sanitize_ports(ports) or None
         self.resolve_hostnames_enabled = resolve_hostnames
         self.hostname_timeout = max(0.0, float(hostname_timeout))
 
@@ -114,6 +121,20 @@ class NetworkScanner:
             List[str]: 网段列表
         """
         return get_networks(refresh=refresh)
+
+    def effective_ports(self) -> List[int]:
+        """
+        本轮扫描实际会用的端口列表（已校验、去重、升序）
+
+        供 CLI / TUI 在开始扫描前提示“同时扫描哪些端口”，避免调用方直接
+        访问端口扫描器的私有解析逻辑。
+
+        Returns:
+            List[int]: 端口列表；关闭端口扫描时为空
+        """
+        if not self.scan_ports:
+            return []
+        return self.port_scanner.effective_ports(self.ports)
 
     # ==================== 单主机操作 ====================
 
@@ -197,23 +218,152 @@ class NetworkScanner:
         Raises:
             ValueError: 网段表达式非法，或网段超过强制扫描上限（MAX_FORCE_HOSTS）
         """
-        if force:
-            net = parse_network(network, allow_large=True)
-            logger.warning(t("强制扫描大网段: %s", "Force scanning large network: %s"), net)
+        planned = self._plan_networks(
+            [network],
+            force_networks=[network] if force else (),
+            shrink_large=shrink_large,
+        )
+        return self._sweep(planned, on_progress)
+
+    def scan_networks(
+        self,
+        networks: Sequence[str],
+        force_networks: Optional[Sequence[str]] = None,
+        shrink_large: bool = False,
+        on_progress: Optional[callable] = None,
+    ) -> List[Dict]:
+        """
+        同时扫描多个网段（合并为一批任务，而不是逐段串行）
+
+        与逐个调用 :meth:`scan_network` 相比，这里把所有网段的地址合并成
+        一次 Ping 扫描、一次 ARP 表读取、一个共享端口线程池和一批主机名解析，
+        因此多网段是**并行**完成的，重复的 ARP/进程开销只发生一次。
+
+        Args:
+            networks: 网段列表，或直接给一个含分隔符的字符串
+                （如 ``"192.168.1.0/24,10.0.0.0/24"``）
+            force_networks: 其中需要强制全扫描的大网段（其余大网段按 shrink_large 处理）
+            shrink_large: 未强制的大网段是否自动缩小为 /24
+            on_progress: 阶段进度回调 on_progress(phase, done, total)
+
+        Returns:
+            List[Dict]: 按 IP 排序、去重后的设备列表（每台附带所属 ``network`` 字段）
+
+        Raises:
+            ValueError: 任一段非法、段数或地址总量超出上限
+        """
+        tokens = split_network_tokens(networks)
+        if not tokens:
+            raise ValueError(t("未指定要扫描的网段", "No network specified for scanning"))
+
+        planned = self._plan_networks(
+            tokens, force_networks=force_networks, shrink_large=shrink_large
+        )
+        return self._sweep(planned, on_progress)
+
+    def _plan_networks(
+        self,
+        networks: Sequence[str],
+        force_networks: Optional[Sequence[str]] = None,
+        shrink_large: bool = False,
+    ) -> List["ipaddress.IPv4Network"]:
+        """
+        把多网段输入解析为待扫描网段列表（去重 + 上限校验）
+
+        Args:
+            networks: 网段表达式序列
+            force_networks: 允许超过默认上限的大网段集合
+            shrink_large: 未强制的大网段是否缩小为 /24
+
+        Returns:
+            List[IPv4Network]: 规范化后的网段（保持输入顺序，重叠网段去重）
+
+        Raises:
+            ValueError: 表达式非法，或段数 / 地址总量超出上限
+        """
+        force_keys = self._force_keys(force_networks)
+        planned: List["ipaddress.IPv4Network"] = []
+        seen: set = set()
+
+        for network in networks:
+            text = str(network).strip()
+            if not text:
+                continue
+
+            if self._matches_keys(text, force_keys):
+                net = parse_network(text, allow_large=True)
+                logger.warning(
+                    t("强制扫描大网段: %s", "Force scanning large network: %s"), net
+                )
+            else:
+                try:
+                    net = parse_network(text)
+                except ValueError:
+                    if not shrink_large:
+                        raise
+                    net = shrink_network(text, 24)
+                    if net is None:
+                        raise
+                    logger.warning(
+                        t("网段 %s 过大，已缩小为 %s", "Network %s too large, shrunk to %s"),
+                        text, net,
+                    )
+
+            if net in seen:
+                continue
+            seen.add(net)
+            planned.append(net)
+
+        if not planned:
+            raise ValueError(t("未指定要扫描的网段", "No network specified for scanning"))
+
+        if len(planned) > MAX_NETWORKS_PER_SCAN:
+            raise ValueError(
+                t("网段数量过多: {count}（最多 {max_networks} 个）",
+                  "Too many networks: {count} (at most {max_networks})",
+                  count=len(planned), max_networks=MAX_NETWORKS_PER_SCAN)
+            )
+
+        total_hosts = sum(net.num_addresses for net in planned)
+        if total_hosts > MAX_TOTAL_HOSTS_PER_SCAN:
+            raise ValueError(
+                t("多网段地址总数过大: {count}（最多 {max_hosts} 个地址），请减少网段数量",
+                  "Total addresses across networks too large: {count} "
+                  "(at most {max_hosts}); remove some networks",
+                  count=total_hosts, max_hosts=MAX_TOTAL_HOSTS_PER_SCAN)
+            )
+
+        return planned
+
+    def _sweep(
+        self,
+        nets: Sequence["ipaddress.IPv4Network"],
+        on_progress: Optional[callable] = None,
+    ) -> List[Dict]:
+        """
+        在合并后的地址集合上执行一轮完整扫描（ping → arp → ports → hostname → analyze）
+
+        Args:
+            nets: 已规划的网段列表（长度 > 1 即多网段并发扫描）
+            on_progress: 阶段进度回调 on_progress(phase, done, total)
+
+        Returns:
+            List[Dict]: 设备列表（按 IP 数值排序，含所属网段）
+        """
+        label = ', '.join(str(net) for net in nets)
+        hosts = self._merge_hosts(nets)
+
+        if len(nets) > 1:
+            logger.info(
+                t("开始同时扫描 %d 个网段: %s（%d 个地址）",
+                  "Scanning %d network(s) at once: %s (%d addresses)"),
+                len(nets), label, len(hosts),
+            )
         else:
-            try:
-                net = parse_network(network)
-            except ValueError:
-                if not shrink_large:
-                    raise
-                net = shrink_network(network, 24)
-                if net is None:
-                    raise
-                logger.warning(t("网段 %s 过大，已缩小为 %s", "Network %s too large, shrunk to %s"), network, net)
-
-        hosts = expand_hosts(net)
-
-        logger.info(t("开始扫描网段: %s（%d 个地址）", "Scanning network %s (%d addresses)"), net, len(hosts))
+            logger.info(
+                t("开始扫描网段: %s（%d 个地址）", "Scanning network %s (%d addresses)"),
+                label, len(hosts),
+            )
 
         # 阶段1: 批量存活检测（大网段自动提升并发到上限）
         ping_workers = None
@@ -229,7 +379,7 @@ class NetworkScanner:
             if on_progress else None,
         )
         if not alive:
-            logger.info(t("网段 %s 未发现存活主机", "No live host found in network %s"), net)
+            logger.info(t("网段 %s 未发现存活主机", "No live host found in network %s"), label)
             return []
 
         # 阶段2: 一次性读取 ARP 表
@@ -259,21 +409,113 @@ class NetworkScanner:
         # 阶段5: 统一分析
         if on_progress:
             on_progress('analyze', 0, len(alive))
+        owner = self._network_map(alive, nets)
         devices = [
-            self._build_device(ip, arp_table.get(ip), ports_map, hostnames)
+            self._build_device(
+                ip, arp_table.get(ip), ports_map, hostnames, source_network=owner.get(ip),
+            )
             for ip in sorted(alive, key=self._ip_sort_key)
         ]
 
-        logger.info(t("网段 %s 扫描完成，发现 %d 个设备", "Network %s scan complete, %d device(s) found"),
-                    net, len(devices))
+        logger.info(
+            t("网段 %s 扫描完成，发现 %d 个设备", "Network %s scan complete, %d device(s) found"),
+            label, len(devices),
+        )
         return devices
+
+    @staticmethod
+    def _force_keys(force_networks: Optional[Sequence[str]]) -> set:
+        """
+        把“强制全扫描”名单展开可比对的键集合
+
+        同一段网段有多种写法（``10.3.0.0/16``、``10.3.0.99/16``、``10.3``），
+        只比对原始字符串会漏掉强制标记，因此这里同时记录原文与规范化 CIDR。
+
+        Args:
+            force_networks: 强制全扫描的网段表达式
+
+        Returns:
+            set: 键集合（原文 + 规范化 CIDR）
+        """
+        keys: set = set()
+        for entry in force_networks or ():
+            text = str(entry).strip()
+            if not text:
+                continue
+            keys.add(text)
+            try:
+                keys.add(str(parse_network(text, allow_large=True)))
+            except ValueError:
+                continue
+        return keys
+
+    @staticmethod
+    def _matches_keys(text: str, keys: set) -> bool:
+        """
+        判断网段表达式是否命中键集合（原文或规范化 CIDR 任一命中即可）
+
+        Args:
+            text: 网段表达式
+            keys: :meth:`_force_keys` 生成的键集合
+
+        Returns:
+            bool: 是否命中
+        """
+        if text in keys:
+            return True
+        try:
+            return str(parse_network(text, allow_large=True)) in keys
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _merge_hosts(nets: Sequence["ipaddress.IPv4Network"]) -> List[str]:
+        """
+        合并多个网段的主机地址（跨网段共享同一批扫描任务，重复地址只保留一次）
+
+        Args:
+            nets: 已规划的网段列表
+
+        Returns:
+            List[str]: 去重后的主机地址列表（按 IP 数值升序）
+        """
+        hosts: set = set()
+        for net in nets:
+            hosts.update(str(ip) for ip in net.hosts())
+        return sorted(hosts, key=NetworkScanner._ip_sort_key)
+
+    @staticmethod
+    def _network_map(ips: Iterable[str], nets: Sequence["ipaddress.IPv4Network"]) -> Dict[str, str]:
+        """
+        标出每台设备归属的网段（网段重叠时列出所有包含它的段）
+
+        Args:
+            ips: 存活主机地址
+            nets: 已规划的网段列表
+
+        Returns:
+            Dict[str, str]: IP -> 网段文本（多段命中用逗号连接）；单网段扫描时即该网段
+        """
+        if len(nets) == 1:
+            single = str(nets[0])
+            return {ip: single for ip in ips}
+
+        owners: Dict[str, str] = {}
+        for ip in ips:
+            try:
+                address = ipaddress.IPv4Address(ip)
+            except ipaddress.AddressValueError:
+                continue
+            matched = [str(net) for net in nets if address in net]
+            owners[ip] = ', '.join(matched) if matched else '未知'
+        return owners
 
     def scan_all_networks(
         self,
         force_networks: Optional[Sequence[str]] = None,
     ) -> List[Dict]:
         """
-        扫描所有网段
+        同时扫描本机所有网段（合并为一轮并发扫描，而不是逐段串行）
 
         Args:
             force_networks: 需要强制全扫描的大网段列表（如 /16）；
@@ -283,27 +525,26 @@ class NetworkScanner:
             List[Dict]: 去重后的设备列表
         """
         networks = self.get_networks()
-        force_set = set(force_networks or ())
-        all_devices: List[Dict] = []
+        if not networks:
+            logger.warning(t("未发现可扫描的网段", "No network found to scan"))
+            return []
 
+        # 非法段跳过（与旧实现一致：本机发现的网段有问题不应让整轮扫描失败）
+        usable: List[str] = []
         for network in networks:
             try:
-                if network in force_set:
-                    all_devices.extend(self.scan_network(network, force=True))
-                else:
-                    all_devices.extend(self.scan_network(network, shrink_large=True))
+                parse_network(network, allow_large=True)
             except ValueError as e:
                 logger.warning(t("跳过无效网段 %s: %s", "Skipping invalid network %s: %s"), network, e)
+                continue
+            usable.append(network)
 
-        # 去重（保留首次出现）
-        seen_ips = set()
-        unique_devices = []
-        for device in all_devices:
-            if device['ip'] not in seen_ips:
-                seen_ips.add(device['ip'])
-                unique_devices.append(device)
+        if not usable:
+            return []
 
-        return unique_devices
+        return self.scan_networks(
+            usable, force_networks=force_networks, shrink_large=True
+        )
 
     # ==================== 内部工具 ====================
 
@@ -313,6 +554,7 @@ class NetworkScanner:
         mac: Optional[str],
         ports_map: Dict[str, List[int]],
         hostnames: Dict[str, str],
+        source_network: Optional[str] = None,
     ) -> Dict:
         """
         组装单台设备信息
@@ -322,6 +564,7 @@ class NetworkScanner:
             mac: MAC地址
             ports_map: IP -> 开放端口
             hostnames: IP -> 主机名
+            source_network: 该设备所属网段（多网段扫描时用于区分来源）
 
         Returns:
             Dict: 设备信息
@@ -340,6 +583,7 @@ class NetworkScanner:
             'hostname': hostname,
             'open_ports': open_ports,
             'port_info': ', '.join(str(p) for p in open_ports) if open_ports else '无',
+            'network': source_network or '未知',
         }
 
     @staticmethod
@@ -369,6 +613,8 @@ class NetworkScanner:
         """
         打印扫描结果（列宽按当前语言的实际内容自适应，避免英文长文本错列）
 
+        多网段扫描时自动追加“网段”列，便于看出每台设备来自哪一段。
+
         Args:
             devices: 设备列表
         """
@@ -380,6 +626,10 @@ class NetworkScanner:
             t('设备类型', 'Device Type'),
             t('主机名', 'Hostname'),
         ]
+        # 只有真正跨网段时才展示来源列，避免单网段输出多出一列噪声
+        show_network = len({str(device.get('network', '')) for device in devices}) > 1
+        if show_network:
+            headers.insert(2, t('网段', 'Network'))
         port_header = t('开放端口', 'Open Ports')
 
         rows: List[List[str]] = []
@@ -388,6 +638,7 @@ class NetworkScanner:
             rows.append([
                 str(idx),
                 str(device.get('ip', '')),
+                *( [localize_value(device.get('network', '未知'))] if show_network else [] ),
                 localize_value(device.get('mac', '')),
                 localize_value(device.get('vendor', '')),
                 localize_value(device.get('device_type', '')),

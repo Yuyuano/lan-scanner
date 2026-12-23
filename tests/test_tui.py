@@ -6,13 +6,14 @@
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 pytest.importorskip('textual')
 
-from src.tui.app import LanScannerApp, ForceScanModal, results_columns
+from src.tui.app import LanScannerApp, ForceScanModal, LargeNetworksModal, results_columns
 from src.tui.worker import describe_network, is_large_network, phase_label
 from src.utils import i18n
 
@@ -24,6 +25,7 @@ FAKE_DEVICE = {
     'hostname': 'gw',
     'open_ports': [80, 443],
     'port_info': '80, 443',
+    'network': '192.168.1.0/24',
 }
 
 
@@ -67,7 +69,8 @@ class TestTUIApp:
                 async with app.run_test(size=(120, 40)) as pilot:
                     await pilot.pause()
                     assert app.sub_title == 'LAN device discovery'
-                    assert app.query_one('#btn-scan').label.plain == '▶ Scan (s)'
+                    assert app.query_one('#btn-scan').label.plain == '▶ Scan ticked (s)'
+                    assert results_columns()[-1] == 'Network'
 
             asyncio.run(scenario())
         finally:
@@ -100,7 +103,7 @@ class TestTUIApp:
                 'networks': ['192.168.1.0/24'],
             }
             mock_scanner = MagicMock()
-            mock_scanner.scan_network.return_value = [dict(FAKE_DEVICE)]
+            mock_scanner.scan_networks.return_value = [dict(FAKE_DEVICE)]
 
             with patch('src.tui.app.collect_environment', return_value=env), \
                  patch('src.tui.app.build_scanner', return_value=mock_scanner):
@@ -116,7 +119,151 @@ class TestTUIApp:
 
                     assert table.row_count == 1, "结果表应出现 1 台设备"
                     assert app.scanning is False
-                    assert mock_scanner.scan_network.call_args.kwargs['force'] is False
+                    kwargs = mock_scanner.scan_networks.call_args.kwargs
+                    assert kwargs['shrink_large'] is True
+                    assert kwargs['force_networks'] == set()
+
+        asyncio.run(scenario())
+
+    def test_multiple_networks_scanned_in_one_pass(self):
+        """勾选多个网段后只调用一次 scan_networks（同时扫描，不逐段串行）"""
+
+        async def scenario():
+            app = make_app()
+            env = {
+                'local_ip': '192.168.1.100', 'hostname': 'test',
+                'gateway': '192.168.1.1',
+                'networks': ['192.168.1.0/24', '10.0.0.0/24', '172.16.0.0/24'],
+            }
+            mock_scanner = MagicMock()
+            mock_scanner.scan_networks.return_value = [dict(FAKE_DEVICE)]
+
+            with patch('src.tui.app.collect_environment', return_value=env), \
+                 patch('src.tui.app.build_scanner', return_value=mock_scanner):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app._checked_networks = ['192.168.1.0/24', '10.0.0.0/24']
+                    app._run_scan(list(app._checked_networks), set())
+
+                    table = app.query_one('#devices')
+                    for _ in range(100):
+                        await pilot.pause()
+                        if table.row_count == 1:
+                            break
+
+                    assert mock_scanner.scan_networks.call_count == 1
+                    assert mock_scanner.scan_network.call_count == 0
+                    assert list(mock_scanner.scan_networks.call_args.args[0]) == [
+                        '192.168.1.0/24', '10.0.0.0/24',
+                    ]
+                    assert app.scanning is False
+
+        asyncio.run(scenario())
+
+    def test_subnet_picker_modal_returns_selection(self):
+        """多网段选择器返回（勾选列表, 强制列表），并可启动一次并发扫描"""
+
+        async def scenario():
+            app = make_app()
+            mock_scanner = MagicMock()
+            mock_scanner.scan_networks.return_value = []
+            with patch('src.tui.app.collect_environment', return_value={
+                'local_ip': '192.168.1.100', 'hostname': 'test',
+                'gateway': '192.168.1.1',
+                'networks': ['192.168.1.0/24', '10.3.0.0/16'],
+            }), patch('src.tui.app.build_scanner', return_value=mock_scanner):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.action_scan_all()
+                    await pilot.pause()
+
+                    assert isinstance(app.screen, LargeNetworksModal)
+                    # 大网段行额外带一个“强制”开关
+                    assert len(app.screen.query('.force-switch')) == 1
+
+                    app._on_multi_decided((['192.168.1.0/24', '10.3.0.0/16'], ['10.3.0.0/16']))
+
+                    # mock 立刻返回，扫描可能已经结束；这里只等待 worker 落地
+                    for _ in range(100):
+                        await pilot.pause()
+                        if mock_scanner.scan_networks.called:
+                            break
+                    assert mock_scanner.scan_networks.call_count == 1
+                    assert list(mock_scanner.scan_networks.call_args.args[0]) == [
+                        '192.168.1.0/24', '10.3.0.0/16',
+                    ]
+                    assert mock_scanner.scan_networks.call_args.kwargs['force_networks'] == {
+                        '10.3.0.0/16'
+                    }
+                    assert mock_scanner.scan_networks.call_args.kwargs['shrink_large'] is True
+                    assert app._checked_networks == ['192.168.1.0/24', '10.3.0.0/16']
+
+        asyncio.run(scenario())
+
+    def test_enter_ticks_subnets_additively_and_s_scans_once(self):
+        """列表回车累加勾选（☐→☑），s 把勾选的网段合并为一轮同时扫描"""
+
+        async def scenario():
+            app = make_app()
+            mock_scanner = MagicMock()
+            mock_scanner.scan_networks.return_value = []
+            env = {
+                'local_ip': '192.168.1.100', 'hostname': 'test',
+                'gateway': '192.168.1.1',
+                'networks': ['192.168.1.0/24', '10.0.0.0/24'],
+            }
+            with patch('src.tui.app.collect_environment', return_value=env), \
+                 patch('src.tui.app.build_scanner', return_value=mock_scanner):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    labels = list(app.query('#net-list Label'))
+                    assert labels[0].content.startswith('☐'), '初始未勾选'
+
+                    items = list(app.query('#net-list > ListItem'))
+                    for item in items[:2]:
+                        app.on_list_view_selected(SimpleNamespace(item=item))
+                    await pilot.pause()
+
+                    labels = list(app.query('#net-list Label'))
+                    assert all(label.content.startswith('☑') for label in labels[:2]), \
+                        "回车后两段都应显示已勾选"
+                    assert app._checked_networks == ['192.168.1.0/24', '10.0.0.0/24']
+
+                    app.action_start_scan()
+                    for _ in range(100):
+                        await pilot.pause()
+                        if mock_scanner.scan_networks.called:
+                            break
+
+                    assert mock_scanner.scan_networks.call_count == 1, "两段应合并为一次扫描"
+                    assert list(mock_scanner.scan_networks.call_args.args[0]) == [
+                        '192.168.1.0/24', '10.0.0.0/24',
+                    ]
+
+                    # 取消勾选后只保留剩余网段
+                    app._toggle_checked('10.0.0.0/24')
+                    assert app._checked_networks == ['192.168.1.0/24']
+
+        asyncio.run(scenario())
+
+    def test_invalid_ports_input_blocks_scan(self):
+        """端口写法非法时不启动扫描"""
+
+        async def scenario():
+            app = make_app()
+            mock_scanner = MagicMock()
+            with patch('src.tui.app.collect_environment', return_value={
+                'local_ip': '192.168.1.100', 'hostname': 'test',
+                'gateway': '192.168.1.1', 'networks': [],
+            }), patch('src.tui.app.build_scanner', return_value=mock_scanner):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    app.query_one('#ports-input').value = '22,abc'
+                    app._run_scan(['192.168.1.0/24'], set())
+                    await pilot.pause()
+
+                    assert app.scanning is False, '非法端口输入不应启动扫描'
+                    mock_scanner.scan_networks.assert_not_called()
 
         asyncio.run(scenario())
 
