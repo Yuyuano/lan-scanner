@@ -115,6 +115,24 @@ def _safe_progress(progress: Optional[callable], done: int, total: int) -> None:
         logger.debug(t("进度回调异常（已忽略）: %s", "Progress callback error (ignored): %s"), e)
 
 
+def _win_address(ip: str) -> int:
+    """
+    把点分十进制地址转换成 Win32 ``IPAddr``（即网络字节序的 DWORD）
+
+    **不能**用 ``ctypes.c_ulong.from_buffer_copy(inet_aton(ip))``：``c_ulong``
+    在 Windows 上是 4 字节，但在 Linux/macOS 上是 8 字节，于是同一段代码在
+    非 Windows 平台会抛 ``ValueError: Buffer size too small``。这里显式用
+    ``c_uint32`` 解析网络字节序，再取 Python int 作为实参，跨平台行为一致。
+
+    Args:
+        ip: 已校验的 IPv4 地址
+
+    Returns:
+        int: 网络字节序的无符号 32 位整数（可直接传给 IcmpSendEcho）
+    """
+    return ctypes.c_uint32.from_buffer_copy(socket.inet_aton(ip)).value
+
+
 def _icmp_ping_windows(ip: str, timeout_ms: int, api: tuple) -> Optional[bool]:
     """
     使用 Windows 原生 IcmpSendEcho 检测主机存活
@@ -138,7 +156,7 @@ def _icmp_ping_windows(ip: str, timeout_ms: int, api: tuple) -> Optional[bool]:
         return None
 
     try:
-        address = socket.inet_aton(ip)
+        address = _win_address(ip)
         payload = ctypes.create_string_buffer(_ICMP_PAYLOAD, len(_ICMP_PAYLOAD))
         # 回复缓冲区必须 ≥ sizeof(ICMP_ECHO_REPLY) + RequestSize + 8（SDK 要求）
         reply = _ICMP_ECHO_REPLY()
@@ -147,7 +165,7 @@ def _icmp_ping_windows(ip: str, timeout_ms: int, api: tuple) -> Optional[bool]:
 
         count = icmp_send(
             handle,
-            ctypes.c_ulong.from_buffer_copy(address),
+            address,
             payload,
             len(_ICMP_PAYLOAD),
             None,

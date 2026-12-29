@@ -24,6 +24,11 @@ def _fake_api(reply_status: int = 0, reply_count: int = 1, handle: int = 1234):
     """
     构造假的 (IcmpCreateFile, IcmpSendEcho, IcmpCloseHandle) 三元组
 
+    ``send`` 会校验 DestinationAddress 是**整数**（与真实 Win32 签名一致）：
+    旧实现传的是 ``ctypes.c_ulong`` 对象，构造它时依赖 ``c_ulong`` 的字节宽度
+    ——Windows 4 字节、Linux/macOS 8 字节，导致本用例在非 Windows 平台报
+    ``Buffer size too small``。这里显式断言，任何平台都能复现该缺陷。
+
     Args:
         reply_status: 写入回复结构体的 IP_STATUS（0 = IP_SUCCESS）
         reply_count: IcmpSendEcho 的返回值（0 表示失败/超时）
@@ -37,12 +42,34 @@ def _fake_api(reply_status: int = 0, reply_count: int = 1, handle: int = 1234):
 
     def send(handle_arg, address, payload, size, options, buffer, reply_size, timeout):
         """把状态写进回复缓冲区，模拟 iphlpapi 的行为"""
+        if not isinstance(address, int):
+            raise TypeError(f'DestinationAddress must be int, got {type(address)!r}')
         if reply_count:
             reply = ctypes.cast(buffer, ctypes.POINTER(ping_scanner._ICMP_ECHO_REPLY))
             reply.contents.status = reply_status
         return reply_count
 
     return (create, send, close)
+
+
+class TestDestinationAddress:
+    """IPAddr 转换必须与平台无关"""
+
+    def test_address_is_plain_int(self):
+        assert isinstance(ping_scanner._win_address('10.0.0.1'), int)
+
+    def test_address_keeps_network_byte_order(self):
+        """Windows 的 IcmpSendEcho 要的就是网络字节序的 DWORD"""
+        import socket as _socket
+
+        raw = _socket.inet_aton('192.168.1.1')
+        assert ping_scanner._win_address('192.168.1.1') == int.from_bytes(raw, 'little')
+
+    @pytest.mark.parametrize('ip', ['10.0.0.1', '192.168.1.254', '255.255.255.255'])
+    def test_address_never_depends_on_c_ulong_width(self, ip):
+        """回归：c_ulong 在 Linux 是 8 字节，不能再用 from_buffer_copy 解析 4 字节"""
+        value = ping_scanner._win_address(ip)
+        assert 0 <= value <= 0xFFFFFFFF
 
 
 class TestNativeIcmpSuccess:
