@@ -19,11 +19,13 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .i18n import get_language, localize_value, t
 from .logger import setup_logger
+from .paths import user_data_dir
 
 logger = setup_logger(__name__)
 
-# Excel/WPS 会把以这些字符开头的单元格当作公式执行
-_CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+# Excel/WPS 会把以这些字符开头的单元格当作公式执行。
+# 前导空格可绕过 Excel 的公式识别（`' =cmd'` 仍会被求值），因此判断前先 lstrip()。
+_CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '|', '\t', '\r', '\n')
 
 
 class Exporter:
@@ -33,11 +35,28 @@ class Exporter:
         """
         初始化导出器
 
+        输出目录不可写时（如安装在只读目录、CWD 无权限）自动回退到用户数据
+        目录下的 ``output``，仍失败才抛 ``OSError``——导出失败应给出清晰错误，
+        而不是在构造阶段就崩溃。
+
         Args:
             output_dir: 默认输出目录
+
+        Raises:
+            OSError: 默认目录与用户数据目录都不可写
         """
         self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            fallback = user_data_dir() / 'output'
+            logger.warning(
+                t("输出目录不可写 {path}（{error}），回退到 {fallback}",
+                  "Output directory not writable {path} ({error}), falling back to {fallback}",
+                  path=self.output_dir, error=e, fallback=fallback)
+            )
+            fallback.mkdir(parents=True, exist_ok=True)
+            self.output_dir = fallback
 
     # ==================== 对外接口 ====================
 
@@ -178,6 +197,199 @@ class Exporter:
             Path: 文件路径
         """
         return self._resolve_path(filename, 'csv')
+
+    # ==================== diff 导出 ====================
+
+    def to_diff_html(self, diff: Dict, filename: str = None) -> str:
+        """
+        把扫描差异导出为 HTML（新增绿、下线红、端口变更高亮）
+
+        Args:
+            diff: :func:`src.database.history.diff_snapshots` 的结果
+            filename: 文件名或路径
+
+        Returns:
+            str: 文件路径；失败返回空字符串
+        """
+        filepath = self._resolve_path(filename, 'html')
+
+        try:
+            with open(filepath, 'w', encoding='utf-8') as f:
+                f.write(self._generate_diff_html(diff))
+            logger.info(t("差异HTML导出成功: %s", "Diff HTML export succeeded: %s"), filepath)
+            return str(filepath)
+        except OSError as e:
+            logger.error(t("差异HTML导出失败: %s", "Diff HTML export failed: %s"), e)
+            return ""
+
+    def to_diff_markdown(self, diff: Dict, filename: str = None) -> str:
+        """
+        把扫描差异导出为 Markdown
+
+        Args:
+            diff: :func:`src.database.history.diff_snapshots` 的结果
+            filename: 文件名或路径
+
+        Returns:
+            str: 文件路径；失败返回空字符串
+        """
+        filepath = self._resolve_path(filename, 'md')
+
+        try:
+            with open(filepath, 'w', encoding='utf-8') as f:
+                f.write(self._generate_diff_markdown(diff))
+            logger.info(t("差异Markdown导出成功: %s",
+                          "Diff Markdown export succeeded: %s"), filepath)
+            return str(filepath)
+        except OSError as e:
+            logger.error(t("差异Markdown导出失败: %s", "Diff Markdown export failed: %s"), e)
+            return ""
+
+    def _generate_diff_html(self, diff: Dict) -> str:
+        """
+        生成差异 HTML 内容（所有动态内容均转义）
+
+        Args:
+            diff: diff 结果
+
+        Returns:
+            str: HTML 文本
+        """
+        generated_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        sections = (
+            ('new', t('🆕 新设备', '🆕 New devices'), '#e8f5e9', '#2e7d32'),
+            ('offline', t('⬇ 已下线', '⬇ Went offline'), '#ffebee', '#c62828'),
+            ('changed', t('🔁 端口变化', '🔁 Port changes'), '#fff8e1', '#ef6c00'),
+        )
+
+        blocks = []
+        for key, title, _bg, color in sections:
+            items = diff.get(key) or []
+            if not items:
+                continue
+            rows = []
+            for item in items:
+                ports = ', '.join(str(p) for p in item.get('open_ports') or []) or t('无', 'None')
+                detail = ''
+                if key == 'changed':
+                    added = ', '.join(str(p) for p in item.get('added_ports') or [])
+                    removed = ', '.join(str(p) for p in item.get('removed_ports') or [])
+                    detail = html.escape(
+                        f"+{added or '-'} / -{removed or '-'}", quote=True
+                    )
+                rows.append(
+                    "<tr>"
+                    f"<td>{html.escape(str(item.get('ip', '')), quote=True)}</td>"
+                    f"<td>{html.escape(str(item.get('mac', '')), quote=True)}</td>"
+                    f"<td>{html.escape(localize_value(item.get('device_type')), quote=True)}</td>"
+                    f"<td>{html.escape(localize_value(item.get('hostname')), quote=True)}</td>"
+                    f"<td>{html.escape(ports, quote=True)}</td>"
+                    f"<td>{detail}</td>"
+                    "</tr>"
+                )
+            blocks.append(
+                f"<h2 style=\"color:{color}\">{html.escape(title, quote=True)}"
+                f" ({len(items)})</h2>"
+                "<table><thead><tr>"
+                + ''.join(
+                    f"<th>{html.escape(h, quote=True)}</th>" for h in (
+                        t('IP地址', 'IP address'), t('MAC地址', 'MAC address'),
+                        t('设备类型', 'Device type'), t('主机名', 'Hostname'),
+                        t('开放端口', 'Open ports'), t('变化', 'Delta'),
+                    )
+                )
+                + "</tr></thead><tbody>"
+                + ''.join(rows)
+                + "</tbody></table>"
+            )
+
+        if not blocks:
+            blocks.append(
+                f"<p>{html.escape(t('没有变化', 'No changes'), quote=True)}</p>"
+            )
+
+        return f"""<!DOCTYPE html>
+<html lang="{self._html_lang()}">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <title>{html.escape(t('扫描差异', 'Scan diff'), quote=True)}</title>
+    <style>
+        body {{ font-family: 'Segoe UI', Tahoma, sans-serif; margin: 20px; background: #f5f5f5; }}
+        table {{ width: 100%; border-collapse: collapse; background: #fff; margin-bottom: 24px; }}
+        th, td {{ padding: 10px; text-align: left; border-bottom: 1px solid #ddd; }}
+        th {{ background: #4CAF50; color: #fff; }}
+        .info {{ color: #666; }}
+    </style>
+</head>
+<body>
+    <h1>{html.escape(t('🔍 扫描差异', '🔍 Scan diff'), quote=True)}</h1>
+    <p class="info">
+        {html.escape(t('生成时间', 'Generated at'), quote=True)}: {html.escape(generated_at)} ·
+        {html.escape(t('对比轮次', 'Comparisons'), quote=True)}:
+        {html.escape(str(diff.get('previous_run', '-')))} → {html.escape(str(diff.get('current_run', '-')))}
+    </p>
+    {''.join(blocks)}
+</body>
+</html>"""
+
+    def _generate_diff_markdown(self, diff: Dict) -> str:
+        """
+        生成差异 Markdown 内容
+
+        Args:
+            diff: diff 结果
+
+        Returns:
+            str: Markdown 文本
+        """
+        lines = [
+            f"# {t('🔍 扫描差异', '🔍 Scan diff')}",
+            '',
+            f"**{t('生成时间', 'Generated at')}**: "
+            f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            '',
+            f"**{t('对比轮次', 'Comparisons')}**: {diff.get('previous_run', '-')} → "
+            f"{diff.get('current_run', '-')}",
+            '',
+        ]
+
+        sections = (
+            ('new', t('🆕 新设备', '🆕 New devices')),
+            ('offline', t('⬇ 已下线', '⬇ Went offline')),
+            ('changed', t('🔁 端口变化', '🔁 Port changes')),
+        )
+
+        empty = True
+        for key, title in sections:
+            items = diff.get(key) or []
+            if not items:
+                continue
+            empty = False
+            lines.append(f"## {title} ({len(items)})")
+            lines.append('')
+            lines.append('| IP | MAC | ' + t('设备类型', 'Device type') + ' | '
+                         + t('主机名', 'Hostname') + ' | '
+                         + t('开放端口', 'Open ports') + ' |')
+            lines.append('| --- | --- | --- | --- | --- |')
+            for item in items:
+                ports = ', '.join(str(p) for p in item.get('open_ports') or []) or t('无', 'None')
+                lines.append(
+                    '| ' + ' | '.join((
+                        self._md_safe(str(item.get('ip', ''))),
+                        self._md_safe(str(item.get('mac', ''))),
+                        self._md_safe(localize_value(item.get('device_type'))),
+                        self._md_safe(localize_value(item.get('hostname'))),
+                        self._md_safe(ports),
+                    )) + ' |'
+                )
+            lines.append('')
+
+        if empty:
+            lines.append(t('没有变化', 'No changes'))
+            lines.append('')
+
+        return '\n'.join(lines)
 
     # ==================== 内容生成 ====================
 
@@ -415,13 +627,17 @@ class Exporter:
         """
         防止 CSV 公式注入
 
+        先 ``lstrip()`` 再判断首字符：``' =cmd'``（前导空格）同样会被 Excel
+        当作公式求值，旧实现因此可被绕过。``\\n`` 与 ``|`` 一并纳入前缀表，
+        避免 ``=cmd|...`` 之类的 DDE 载荷拼接。
+
         Args:
             value: 单元格内容
 
         Returns:
             str: 安全内容
         """
-        if value.startswith(_CSV_FORMULA_PREFIXES):
+        if value.lstrip()[:1] in _CSV_FORMULA_PREFIXES:
             return "'" + value
         return value
 

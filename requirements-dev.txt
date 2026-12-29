@@ -1,15 +1,20 @@
 # LAN Scanner - 开发 / CI 依赖
-# 运行时实际只需 pyyaml、textual（以及预留 database/ 层需要的 sqlalchemy）；
-# requirements.txt 里的网络 / 数据库 / 可视化依赖属于历史可选项，CI 不安装它们。
+#
+# 运行时只需 pyyaml + textual（扫描历史走标准库 sqlite3，告警走标准库
+# urllib / smtplib）。SQLAlchemy 属于 src/database/ 的预留 ORM 层，主流程
+# 不用、打包也已排除，因此不再列为运行依赖。
 
 pyyaml>=6.0.0               # YAML 配置
 textual>=1.0.0              # TUI 框架
-sqlalchemy>=2.0.0           # 预留 database/ 层
 
 # 测试
 pytest>=7.4.0
 pytest-asyncio>=0.23.0
 pytest-cov>=4.1.0
+
+# 静态检查
+ruff>=0.6.0             # 语法 / 未定义名 / import 排序
+mypy>=1.11              # 核心模块严格类型检查（见 mypy.ini）
 
 # 打包
 pyinstaller>=6.0.0

@@ -64,8 +64,6 @@ PYINSTALLER_ARGS = [
 
     # 隐藏导入（PyInstaller 可能漏掉的模块）
     "--hidden-import", "yaml",
-    "--hidden-import", "sqlalchemy",
-    "--hidden-import", "sqlalchemy.ext.declarative",
     "--hidden-import", "src.main",
     "--hidden-import", "src.scanner",
     "--hidden-import", "src.scanner.ping_scanner",
@@ -78,6 +76,8 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "src.analyzer.oui_corrections",
     "--hidden-import", "src.analyzer.device_analyzer",
     "--hidden-import", "src.analyzer.os_detector",
+    "--hidden-import", "src.alert",
+    "--hidden-import", "src.alert.notifier",
     "--hidden-import", "src.utils",
     "--hidden-import", "src.utils.logger",
     "--hidden-import", "src.utils.mac",
@@ -87,12 +87,19 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "src.utils.i18n",
     "--hidden-import", "src.utils.paths",
     "--hidden-import", "src.database",
-    "--hidden-import", "src.database.db_manager",
-    "--hidden-import", "src.database.models",
+    # 扫描历史 / diff 只用标准库 sqlite3（不进 SQLAlchemy 的 30MB）
+    "--hidden-import", "src.database.history",
     "--hidden-import", "src.tui",
     "--hidden-import", "src.tui.app",
     "--hidden-import", "src.tui.worker",
     "--hidden-import", "src.tui.log_bridge",
+
+    # 预留的 SQLAlchemy ORM 层（src/database/db_manager.py、models.py）不在
+    # 主流程中；把它们排除掉，否则每个平台要多背约 30MB 依赖。
+    "--exclude-module", "sqlalchemy",
+    "--exclude-module", "alembic",
+    "--exclude-module", "src.database.db_manager",
+    "--exclude-module", "src.database.models",
 
     # 排除的模块（减小体积）
     "--exclude-module", "matplotlib",
@@ -100,7 +107,7 @@ PYINSTALLER_ARGS = [
     "--exclude-module", "plotly",
     "--exclude-module", "scapy",
     "--exclude-module", "redis",
-    "--exclude-module", "alembic",
+    "--exclude-module", "numpy",
 
     # 优化
     "--noconfirm",
@@ -122,14 +129,14 @@ def main():
     print("  " + t("LAN Scanner — 打包工具", "LAN Scanner — build script"))
     print("=" * 60)
 
-    # 检查 PyInstaller
+    # 检查 PyInstaller：不再自动 pip install（旧实现不锁版本，会悄悄
+    # 装上与 constraints.txt 不一致的版本，导致产物不可复现）
     if not check_pyinstaller():
-        print("\n" + t("⚠️  PyInstaller 未安装，正在安装...",
-                       "⚠️  PyInstaller is not installed, installing..."))
-        subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "pyinstaller"]
-        )
-        print(t("✅ PyInstaller 安装完成\n", "✅ PyInstaller installed\n"))
+        print("\n" + t("❌ 未安装 PyInstaller", "❌ PyInstaller is not installed"))
+        print(t("   请先安装固定版本：python -m pip install -r requirements-dev.txt -c constraints.txt",
+                "   Install the pinned version first: "
+                "python -m pip install -r requirements-dev.txt -c constraints.txt"))
+        sys.exit(1)
 
     # 检查图标资源（仅 Windows 使用 .ico）
     if ICON and not ICON.exists():

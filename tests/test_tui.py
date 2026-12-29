@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -30,9 +31,12 @@ FAKE_DEVICE = {
 
 
 def make_app():
-    """构建测试用 App（配置走内置默认值，不读外部文件）"""
-    with patch('src.tui.app.load_tui_config', return_value={}):
-        return LanScannerApp()
+    """构建测试用 App（配置走内置默认值；历史库用内存库避免污染用户数据）"""
+    # 唯一命名的内存库：用例之间不共享历史记录
+    uri = f'file:tui_{uuid.uuid4().hex}?mode=memory&cache=shared'
+    config = {'database': {'sqlite_path': uri}}
+    with patch('src.tui.app.load_tui_config', return_value=config):
+        return LanScannerApp(config=config)
 
 
 class TestLargeNetworkHelpers:
@@ -59,7 +63,8 @@ class TestTUIApp:
         monkeypatch.setenv(i18n.LANGUAGE_ENV, 'en')
         i18n.reset_language()
         try:
-            assert results_columns()[0] == 'IP address'
+            assert results_columns()[0] == 'Status'
+            assert results_columns()[1] == 'IP address'
             assert phase_label('ping') == 'Ping sweep'
             text = describe_network('10.3.0.0/16')
             assert '65536' in text and 'large subnet' in text

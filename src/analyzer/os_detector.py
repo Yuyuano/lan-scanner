@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
-from ..utils.network import run_capture
+from ..utils.network import run_capture, windows_system_tool
 from .mac_analyzer import MacAnalyzer
 
 logger = setup_logger(__name__)
@@ -202,7 +202,7 @@ def get_ttl(ip: str, timeout: float = 1.0, platform: Optional[str] = None) -> Op
     platform = platform or os.name
     try:
         if platform == 'nt':
-            cmd = ['ping', '-n', '1', '-w', str(int(timeout * 1000)), ip]
+            cmd = [windows_system_tool('ping'), '-n', '1', '-w', str(int(timeout * 1000)), ip]
         else:
             cmd = ['ping', '-c', '1', '-W', str(max(1, int(timeout))), ip]
 

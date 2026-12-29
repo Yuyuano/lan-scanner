@@ -3,11 +3,13 @@
 """TUI 后台编排：环境信息收集、扫描线程执行、进度阶段定义"""
 
 import socket
+import threading
 from typing import Dict, List, Optional, Sequence, Set
 
 from ..scanner import NetworkScanner
 from ..utils.config import load_config
 from ..utils.i18n import t
+from ..utils.logger import setup_logger
 from ..utils.network import (
     get_gateway,
     get_local_ip,
@@ -16,6 +18,8 @@ from ..utils.network import (
     parse_port_spec,
     split_network_tokens,
 )
+
+logger = setup_logger(__name__)
 
 # 扫描阶段 -> 中英双语文案（t() 参数顺序：中文在前、英文在后）
 _PHASE_LABELS = {
@@ -57,9 +61,13 @@ def describe_network(network: str) -> str:
     except ValueError:
         try:
             full_net = parse_network(network, allow_large=True)
+            # 注意：不能把 f-string 当 t() 的中文参数——翻译与审计工具只识别
+            # 成对字面量，插值应在 t() 的 kwargs 里完成。
             return t(
-                f"{network}（大网段，{full_net.num_addresses} 个地址）",
-                f"{network} (large subnet, {full_net.num_addresses} addresses)",
+                '{network}（大网段，{count} 个地址）',
+                '{network} (large subnet, {count} addresses)',
+                network=network,
+                count=full_net.num_addresses,
             )
         except ValueError:
             return network
@@ -137,6 +145,7 @@ def build_scanner(
         ValueError: ``ports_text`` 非法
     """
     scanner_cfg = config.get('scanner', {})
+    advanced_cfg = config.get('advanced', {}) or {}
     ports = parse_port_spec(ports_text) if (ports_text or '').strip() else scanner_cfg.get('common_ports')
     return NetworkScanner(
         max_workers=scanner_cfg.get('max_workers', 100),
@@ -146,6 +155,10 @@ def build_scanner(
         hostname_timeout=scanner_cfg.get('hostname_timeout', 3),
         port_timeout=scanner_cfg.get('port_timeout', 0.5),
         ports=ports,
+        exclude_ips=config.get('network', {}).get('exclude_ips'),
+        use_arp=advanced_cfg.get('use_arp', True),
+        os_detection=advanced_cfg.get('os_detection', True),
+        banner_grab=advanced_cfg.get('banner_grab', False),
     )
 
 
@@ -155,6 +168,7 @@ def run_scan(
     networks: Sequence[str],
     force_networks: Set[str],
     on_progress: Optional[callable],
+    cancel_event: Optional[threading.Event] = None,
 ) -> Optional[List[Dict]]:
     """
     在后台线程执行多网段并发扫描
@@ -169,6 +183,7 @@ def run_scan(
         networks: 待扫描网段列表
         force_networks: 其中需要强制全扫描（不降级 /24）的网段
         on_progress: 阶段进度回调 on_progress(phase, done, total)
+        cancel_event: 取消令牌；置位后扫描尽快收尾并返回已发现设备
 
     Returns:
         Optional[List[Dict]]: 设备列表；出错时返回 None 并已通知 UI
@@ -188,7 +203,9 @@ def run_scan(
             force_networks=force_set,
             shrink_large=True,
             on_progress=on_progress,
+            cancel_event=cancel_event,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - 后台线程必须把失败反馈到界面
+        logger.exception(t('扫描失败: %s', 'Scan failed: %s'), e)
         app.call_from_thread(app.ui_scan_error, str(e))
         return None

@@ -393,7 +393,135 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         action="store_true",
         help=t("不生成 SHA256SUMS.txt", "Do not write SHA256SUMS.txt"),
     )
+    parser.add_argument(
+        "--sign",
+        metavar="PFX",
+        help=t(
+            "代码签名证书（.pfx）路径；也可用环境变量 SIGN_PFX。"
+            "未提供时跳过签名并提示 SmartScreen 风险",
+            "Code-signing certificate (.pfx) path; SIGN_PFX env var also works. "
+            "Signing is skipped when absent (SmartScreen will warn)",
+        ),
+    )
+    parser.add_argument(
+        "--sign-password",
+        metavar="PASSWORD",
+        help=t("证书密码（默认取环境变量 SIGN_PFX_PASSWORD）",
+               "Certificate password (defaults to SIGN_PFX_PASSWORD)"),
+    )
+    parser.add_argument(
+        "--timestamp-url",
+        metavar="URL",
+        default=os.environ.get("SIGN_TIMESTAMP_URL",
+                               "http://timestamp.digicert.com"),
+        help=t("时间戳服务器（签名必需，否则证书过期即失效）",
+               "Timestamp server (required, otherwise the signature dies with the cert)"),
+    )
     return parser.parse_args(argv)
+
+
+def find_signtool() -> Optional[str]:
+    """
+    定位 Windows SDK 的 signtool.exe
+
+    顺序：``SIGNTOOL`` 环境变量 → PATH → 常见 Windows Kits 安装位置。
+
+    Returns:
+        Optional[str]: signtool 路径；找不到返回 None
+    """
+    explicit = os.environ.get("SIGNTOOL")
+    if explicit and Path(explicit).is_file():
+        return explicit
+
+    found = shutil.which("signtool")
+    if found:
+        return found
+
+    kits_root = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    bin_root = kits_root / "Windows Kits" / "10" / "bin"
+    if not bin_root.is_dir():
+        return None
+
+    # 取版本号最大的 SDK
+    candidates = sorted(
+        (p for p in bin_root.glob("*/x64/signtool.exe")),
+        key=lambda p: p.parent.parent.name,
+        reverse=True,
+    )
+    return str(candidates[0]) if candidates else None
+
+
+def sign_file(
+    path: Path,
+    pfx: str,
+    password: Optional[str],
+    timestamp_url: Optional[str],
+) -> bool:
+    """
+    用 signtool 对单个文件做 Authenticode 签名
+
+    未配置证书时**不报错**，只打印一行提示：无签名产物在 Windows 上会触发
+    SmartScreen，这是发布流程需要人工知情的风险，而不是构建失败。
+
+    Args:
+        path: 待签名文件
+        pfx: 证书路径
+        password: 证书密码
+        timestamp_url: 时间戳服务器 URL
+
+    Returns:
+        bool: 是否签名成功
+    """
+    signtool = find_signtool()
+    if signtool is None:
+        print(t("⚠️  未找到 signtool.exe，跳过签名（设置 SIGNTOOL 或安装 Windows SDK）",
+                "⚠️  signtool.exe not found, skipping signing "
+                "(set SIGNTOOL or install the Windows SDK)"))
+        return False
+
+    command = [
+        signtool, "sign", "/fd", "SHA256",
+        "/f", pfx,
+    ]
+    if password:
+        command += ["/p", password]
+    if timestamp_url:
+        command += ["/tr", timestamp_url, "/td", "SHA256"]
+    command.append(str(path))
+
+    print(t(f"🔏 签名: {path.name}", f"🔏 Signing: {path.name}"))
+    try:
+        subprocess.run(command, check=True)
+        return True
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(t(f"❌ 签名失败 {path.name}: {e}", f"❌ Signing failed for {path.name}: {e}"))
+        return False
+
+
+def maybe_sign(artifacts: List[Path], args: argparse.Namespace) -> None:
+    """
+    按参数与环境变量对产物签名（主程序 exe 与安装包）
+
+    Args:
+        artifacts: 需要签名的产物
+        args: 已解析的命令行参数
+    """
+    pfx = args.sign or os.environ.get("SIGN_PFX")
+    if not pfx:
+        print(t(
+            "ℹ️  未提供签名证书（--sign / SIGN_PFX），产物未签名；"
+            "Windows 会显示 SmartScreen 警告。",
+            "ℹ️  No signing certificate (--sign / SIGN_PFX); artifacts are unsigned "
+            "and Windows SmartScreen will warn.",
+        ))
+        return
+
+    password = args.sign_password or os.environ.get("SIGN_PFX_PASSWORD")
+    # 主程序也要签：只签安装包时，装完后运行的 exe 仍会被拦
+    targets = [EXE_PATH] if EXE_PATH.is_file() else []
+    targets.extend(artifacts)
+    for target in targets:
+        sign_file(target, pfx, password, args.timestamp_url)
 
 
 def _print_artifact(path: Path) -> None:
@@ -443,6 +571,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     artifacts = [compile_installer(iscc, version)]
     if not args.no_zip:
         artifacts.append(make_portable_zip(version))
+
+    # 签名必须在生成校验和之前：否则 SHA256SUMS 与实际产物不一致
+    maybe_sign(artifacts, args)
 
     checksums = None
     if not args.no_checksums:

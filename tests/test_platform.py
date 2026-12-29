@@ -56,10 +56,28 @@ class TestPingCommand:
     """build_ping_command 的平台差异"""
 
     def test_windows_uses_millisecond_timeout(self):
-        with patch.object(network.os, 'name', 'nt'):
+        """Windows 分支必须用 System32 下的绝对路径（防 CWD 劫持，CWE-426）"""
+        with patch.object(network.os, 'name', 'nt'), \
+                patch.object(network, 'windows_system_tool',
+                             side_effect=lambda name: f'C:\\Windows\\System32\\{name}.exe'):
             assert network.build_ping_command('192.168.1.1', 1.5) == [
-                'ping', '-n', '1', '-w', '1500', '192.168.1.1',
+                'C:\\Windows\\System32\\ping.exe',
+                '-n', '1', '-w', '1500', '192.168.1.1',
             ]
+
+    def test_windows_system_tool_never_returns_bare_name_on_windows(self):
+        """能定位到 System32 工具时不得回退成裸命令名"""
+        with patch.object(network.os, 'name', 'nt'), \
+                patch.dict(network.os.environ, {'SystemRoot': r'C:\Windows'}), \
+                patch.object(network.os.path, 'isfile', return_value=True):
+            resolved = network.windows_system_tool('ping')
+            assert resolved.lower().endswith('ping.exe')
+            assert 'System32' in resolved or 'system32' in resolved.lower()
+
+    def test_windows_system_tool_falls_back_outside_windows(self):
+        """非 Windows 平台直接返回命令名（由 which_tool 负责定位）"""
+        with patch.object(network.os, 'name', 'posix'):
+            assert network.windows_system_tool('ping') == 'ping'
 
     def test_macos_wait_is_milliseconds(self):
         with patch.object(network.os, 'name', 'posix'), \
@@ -108,14 +126,6 @@ docker0: flags=4099<UP,BROADCAST,MULTICAST>  mtu 1500
         assert network._networks_from_ifconfig(self.LINUX_OUTPUT) == [
             '172.16.5.20/24',
             '172.17.0.1/16',
-        ]
-
-    def test_interfaces_have_name_and_prefix(self):
-        interfaces = network._interfaces_from_ifconfig(self.MACOS_OUTPUT)
-        assert interfaces == [
-            {'name': 'lo0', 'ip': '127.0.0.1', 'cidr': 8},
-            {'name': 'en0', 'ip': '192.168.1.23', 'cidr': 24},
-            {'name': 'en1', 'ip': '10.3.0.33', 'cidr': 16},
         ]
 
     def test_prefix_from_hex_netmask(self):
@@ -268,9 +278,9 @@ class TestMacPackaging:
         assert (contents / 'Resources' / 'lan-scanner' / 'lan-scanner').is_file()
         assert (contents / 'Resources' / 'launch.command').is_file()
         assert (contents / 'Info.plist').is_file()
-        assert (contents / 'PkgInfo').read_text() == 'APPL????'
+        assert (contents / 'PkgInfo').read_text(encoding='ascii') == 'APPL????'
 
-        launcher = (contents / 'MacOS' / 'lan-scanner').read_text()
+        launcher = (contents / 'MacOS' / 'lan-scanner').read_text(encoding='utf-8')
         assert 'open -a Terminal' in launcher
         assert 'exec "$APP" "$@"' in launcher
 

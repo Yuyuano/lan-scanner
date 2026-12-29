@@ -1,0 +1,21 @@
+# LAN Scanner - 依赖版本锁定（constraints）
+#
+# 用法：
+#   pip install -r requirements-dev.txt -c constraints.txt
+#
+# requirements*.txt 用 >= 表达兼容范围，本文件把实际验证过的版本钉死，
+# 避免 CI / 打包机因为上游发布新版本而突然变更行为（REVIEW.md E3）。
+# 升级依赖时请同时更新这里与 docs/development.md 的验证记录。
+#
+# 本机验证环境：Windows 11 + CPython 3.12。
+
+PyYAML==6.0.3
+textual==8.2.8
+
+pytest==9.0.3
+pytest-asyncio==1.4.0
+pytest-cov==7.1.0
+
+ruff==0.17.6
+mypy==2.5.0
+pyinstaller==6.22.3

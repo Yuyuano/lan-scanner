@@ -33,7 +33,7 @@
 import ctypes
 import locale
 import os
-from typing import Optional
+from typing import Any, Optional
 
 # 当前支持的语言；新增语言时需要同时补充文案与数据值映射
 SUPPORTED_LANGUAGES = ('zh', 'en')
@@ -175,16 +175,26 @@ def detect_system_language() -> str:
     """
     检测操作系统界面语言
 
+    优先级：环境变量（``LC_ALL`` / ``LC_MESSAGES`` / ``LANG`` / ``LANGUAGE``）
+    > Windows ``GetUserDefaultUILanguage`` > POSIX ``locale`` 模块 > 英文。
+
+    Windows 也必须先看环境变量：用户显式设置 ``LC_ALL=en_US.UTF-8`` 时应当
+    跟随环境变量而不是系统 UI 语言（旧实现在 Windows 上直接 return，跳过了
+    这一层，导致环境变量被静默忽略）。
+
     Returns:
         str: ``'zh'`` 或 ``'en'``（无法识别时返回 :data:`DEFAULT_LANGUAGE`）
     """
+    detected = _detect_locale_environment()
+    if detected:
+        return detected
+
     if os.name == 'nt':
         detected = _detect_windows_language()
         if detected:
             return detected
 
-    detected = _detect_locale_environment()
-    return detected or DEFAULT_LANGUAGE
+    return DEFAULT_LANGUAGE
 
 
 def configure_language(value: Optional[str] = None) -> str:
@@ -246,7 +256,25 @@ def reset_language() -> None:
     _current_language = None
 
 
-def t(zh: str, en: str, **kwargs) -> str:
+def _warn_bad_placeholder(pattern: str, error: Exception) -> None:
+    """
+    记录文案占位符不匹配的警告
+
+    本模块被 ``logger`` 依赖，不能反向在模块顶层导入它，因此这里惰性导入，
+    避免循环导入。只在出错时导入一次，开销可忽略。
+
+    Args:
+        pattern: 未能格式化的文案
+        error: 捕获到的格式化异常
+    """
+    from .logger import setup_logger  # 惰性导入：logger 模块本身依赖 i18n
+
+    setup_logger(__name__).warning(
+        "Message placeholder mismatch (%s): %s", error, pattern
+    )
+
+
+def t(zh: str, en: str, **kwargs: object) -> str:
     """
     按当前语言返回文案
 
@@ -263,8 +291,10 @@ def t(zh: str, en: str, **kwargs) -> str:
         return pattern
     try:
         return pattern.format(**kwargs)
-    except (KeyError, IndexError, ValueError):
-        # 占位符不匹配时退回未格式化文案，避免因文案问题让程序崩溃
+    except (KeyError, IndexError, ValueError) as e:
+        # 占位符不匹配时退回未格式化文案，避免因文案问题让程序崩溃；
+        # 但同时记录一条警告，否则用户会直接在界面上看到裸的 {count}。
+        _warn_bad_placeholder(pattern, e)
         return pattern
 
 

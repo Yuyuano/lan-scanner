@@ -5,9 +5,13 @@
 ; src/__init__.py 的 __version__ 并传入 /DAppVersion 与 /DAppVersionNumeric。
 ;
 ; 手动编译（不推荐，仅用于调试脚本）：
-;   "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.2.0 /DAppVersionNumeric=1.2.0.0 installer\lan-scanner.iss
+;   "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.3.0 /DAppVersionNumeric=1.3.0.0 installer\lan-scanner.iss
 ;
 ; 依赖：dist\lan-scanner\ 已由 python build.py 生成。
+;
+; 代码签名（可选，可通过 build_installer.py 的 /DSign* 参数或环境变量启用）：
+;   - 安装包与主程序签名由 build_installer.py 在编译前后调用 signtool 完成；
+;   - 未配置证书时脚本照常编译，仅产物未签名（Windows 会弹 SmartScreen）。
 ; ============================================================================
 
 #ifndef AppVersion
@@ -74,8 +78,9 @@ Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreve
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Dirs]
-; 所有用户安装时安装目录不可写；给普通用户开放 output\ 以便导出扫描结果
-Name: "{app}\output"; Permissions: users-modify
+; 不再给 {app}\output 授 users-modify：在 Program Files 下开一个全用户可写目录
+; 等于允许任意本地用户投放可执行文件（提权/持久化风险）。
+; 导出结果改由程序写到 %APPDATA%\LAN Scanner\output（见 src/utils/paths.py）。
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\lan-scanner.exe"; WorkingDir: "{app}"; Comment: "LAN device discovery tool"
@@ -86,5 +91,4 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\lan-scanner.exe"; WorkingDir:
 Filename: "{app}\lan-scanner.exe"; Description: "{cm:LaunchProgram,LAN Scanner}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; 仅当 output\ 为空时删除；用户导出的文件保留
-Type: dirifempty; Name: "{app}\output"
+; 用户导出的文件在 %APPDATA%\LAN Scanner\output，安装目录无需清理

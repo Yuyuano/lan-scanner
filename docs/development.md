@@ -41,7 +41,8 @@ python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 
 # 旧版交互提示
-python run.py
+python tui.py          # TUI
+python -m src.main     # CLI
 ```
 
 TUI 快捷键：`s` 扫描选中网段、`a` 扫描全部网段、`e` 导出、`f` 过滤、
@@ -191,14 +192,14 @@ $env:INNO_SETUP_DIR = 'D:\Inno Setup 7'
 手动调试脚本（不推荐，版本号需自己传）：
 
 ```powershell
-& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.2.0 /DAppVersionNumeric=1.2.0.0 `
+& "D:\Inno Setup 7\ISCC.exe" /DAppVersion=1.3.0 /DAppVersionNumeric=1.3.0.0 `
   installer\lan-scanner.iss
 ```
 
 验证安装包（静默安装到临时目录，检查文件 / 快捷方式 / 卸载入口，再静默卸载）：
 
 ```powershell
-$setup = 'dist\installer\LAN-Scanner-1.2.0-Setup.exe'
+$setup = 'dist\installer\LAN-Scanner-1.3.0-Setup.exe'
 $target = 'D:\__lan_scanner_install_test'
 Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES',
   '/NORESTART','/CURRENTUSER',"/DIR=$target" -Wait
@@ -338,7 +339,6 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 | 文件 / 目录 | 说明 |
 |-------------|------|
-| `IMPROVEMENTS.md` | 2026-10 的性能 / 安全 / MAC 改进历史 |
 | `lan-scanner.spec` | PyInstaller 每次 `build.py` 打包时自动生成，打包流程不读取它 |
 | `.idea/`、`.zcode/`、`.workbuddy/` | 本地 IDE / 会话元数据，已被 `.gitignore` 忽略 |
 | `.venv/` | 开发虚拟环境 |

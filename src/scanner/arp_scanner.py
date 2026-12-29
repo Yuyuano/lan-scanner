@@ -12,7 +12,13 @@ from typing import Dict, List, Optional
 
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
-from ..utils.network import get_arp_table, parse_network, validate_ipv4, which_tool
+from ..utils.network import (
+    get_arp_table,
+    parse_network,
+    validate_ipv4,
+    which_tool,
+    windows_system_tool,
+)
 from .ping_scanner import PingScanner
 
 logger = setup_logger(__name__)
@@ -108,17 +114,33 @@ class ARPScanner:
                     len(filtered_entries))
         return filtered_entries
 
-    def refresh_cache(self) -> None:
+    def refresh_cache(self, allow_system_flush: bool = False) -> bool:
         """
         刷新ARP缓存
 
-        仅清理进程内缓存，并尝试以当前权限刷新系统 ARP 表；
-        不再调用 ``sudo``，避免扫描工具隐式触发提权。
+        默认**只清理进程内缓存**。``netsh ... delete arpcache`` /
+        ``ip neigh flush all`` / ``arp -d -a`` 属于系统级破坏性操作（会清空
+        整台机器的邻居表，影响所有进程的连通性），因此必须由调用方显式
+        ``allow_system_flush=True`` 才执行；本仓库当前没有任何自动调用点。
+
+        不调用 ``sudo``，避免扫描工具隐式触发提权。
+
+        Args:
+            allow_system_flush: 是否允许刷新系统 ARP 表（默认 False）
+
+        Returns:
+            bool: 是否真正刷新了系统 ARP 表
         """
         self.arp_cache.clear()
 
+        if not allow_system_flush:
+            logger.debug(t("仅清理进程内 ARP 缓存（未请求系统级刷新）",
+                           "Cleared in-process ARP cache only "
+                           "(system-wide flush not requested)"))
+            return False
+
         if os.name == 'nt':
-            commands = [['netsh', 'interface', 'ip', 'delete', 'arpcache']]
+            commands = [[windows_system_tool('netsh'), 'interface', 'ip', 'delete', 'arpcache']]
         elif sys.platform == 'darwin':
             # macOS 没有 iproute2；arp -d -a 删除整表（通常需要 root）
             arp = which_tool('arp', '/usr/sbin/arp', '/sbin/arp', '/usr/bin/arp') or 'arp'
@@ -153,6 +175,7 @@ class ARPScanner:
             logger.debug(t("无权限刷新系统 ARP 缓存，仅清理进程内缓存",
                            "No permission to refresh the system ARP cache; "
                            "cleared in-process cache only"))
+        return refreshed
 
     def get_arp_stats(self) -> Dict[str, int]:
         """

@@ -5,6 +5,7 @@ LAN Scanner — 独立运行入口
 """
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,29 @@ from src.utils.network import (
 )
 
 logger = setup_logger(__name__)
+
+# 终端输出前清除控制字符，防止主机名中的 ANSI 转义序列干扰终端（CWE-117）。
+# TUI 与 CLI 表格此前已有这层清洗，run.py 漏掉了（REVIEW.md A4）。
+_CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+_DEPRECATION_NOTICE = (
+    '\n⚠️  run.py 已弃用，将在下个版本移除。\n'
+    '   请改用：python -m src.main（命令行）或 python tui.py（图形界面）\n'
+    '   new: python -m src.main / python tui.py\n'
+)
+
+
+def _safe_text(value) -> str:
+    """
+    清除控制字符，防止主机名注入终端转义序列
+
+    Args:
+        value: 任意值
+
+    Returns:
+        str: 清洗后的文本
+    """
+    return _CONTROL_CHARS_RE.sub('?', str(value))
 
 
 def _display_width(text) -> int:
@@ -69,14 +93,14 @@ def print_results(devices):
     for idx, device in enumerate(devices, 1):
         rows.append([
             str(idx),
-            str(device['ip']),
-            localize_value(device.get('mac', '未知')),
-            localize_value(device.get('vendor', '未知')),
-            localize_value(device.get('device_type', '未知')),
-            localize_value(device.get('hostname', '未知')),
+            _safe_text(device['ip']),
+            _safe_text(localize_value(device.get('mac', '未知'))),
+            _safe_text(localize_value(device.get('vendor', '未知'))),
+            _safe_text(localize_value(device.get('device_type', '未知'))),
+            _safe_text(localize_value(device.get('hostname', '未知'))),
         ])
         port_info = ', '.join(str(p) for p in device.get('open_ports', [])) or '无'
-        port_infos.append(localize_value(port_info))
+        port_infos.append(_safe_text(localize_value(port_info)))
 
     widths = []
     for column, header in enumerate(headers):
@@ -369,6 +393,10 @@ def ask_force_large_networks(networks):
 def main():
     """主函数"""
     configure_language("auto")
+
+    # 已弃用：与 src.main 相比，这里不读 config.yaml 的 language、不支持 --lang、
+    # 缺 Markdown 导出。保留一个版本周期供老用户迁移（REVIEW.md P2-2）。
+    print(_DEPRECATION_NOTICE)
 
     if sys.platform == "win32":
         try:

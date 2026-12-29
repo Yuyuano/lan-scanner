@@ -23,6 +23,7 @@ import threading
 
 from ..utils import logger as logger_module
 
+
 # 哑流：把 handler 的 stream 临时指向它，确保任何写入都被丢弃
 class _NullStream:
     """不写出任何内容的流对象"""

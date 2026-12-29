@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import platform
 import plistlib
+import os
 import re
 import shutil
 import stat
@@ -39,7 +40,9 @@ from typing import List, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 
+import buildlib  # noqa: E402
 from build_installer import read_version  # noqa: E402
 from src.utils.i18n import configure_language, t  # noqa: E402
 
@@ -250,20 +253,52 @@ def create_app_bundle(
 
 def _adhoc_sign(app_path: Path) -> None:
     """
-    对 .app 做 ad-hoc 签名（``codesign -s -``）
+    对 .app 签名
 
-    没有开发者证书时也能让 macOS 认可应用束结构；首次打开仍可能被 Gatekeeper
-    拦截，可右键“打开”或执行 ``xattr -dr com.apple.quarantine "LAN Scanner.app"``。
+    两种模式：
+
+    - **Developer ID**（``MACOS_SIGN_IDENTITY`` 已设置）：用 hardened runtime +
+      entitlements 做正式签名，可公证（notarize）通过 Gatekeeper；
+    - **ad-hoc**（默认）：``codesign -s -``，只是让 bundle 结构自洽，首次打开
+      仍会被 Gatekeeper 拦截，需要右键“打开”或
+      ``xattr -dr com.apple.quarantine "LAN Scanner.app"``。
+
+    注意 ``--deep`` 已被 Apple 废弃（会对嵌套代码做错误的签名），这里改为先
+    签内层 ``Contents/Resources/lan-scanner/`` 再签外层 bundle。
 
     Args:
         app_path: .app 路径
     """
     codesign = shutil.which("codesign") or "/usr/bin/codesign"
+    identity = os.environ.get("MACOS_SIGN_IDENTITY", "").strip()
+    inner = app_path / "Contents" / "Resources" / "lan-scanner"
+    launcher = app_path / "Contents" / "MacOS" / "lan-scanner"
+
+    if identity:
+        # 正式签名：内层 → 启动器 → 外层 bundle
+        targets = [p for p in (inner, launcher, app_path) if p.exists()]
+        for target in targets:
+            command = [
+                codesign, "--force", "--timestamp", "--options", "runtime",
+                "--sign", identity, str(target),
+            ]
+            try:
+                subprocess.run(command, check=True)
+            except (subprocess.CalledProcessError, OSError) as e:
+                print(t(f"⚠️  签名失败（忽略）{target.name}: {e}",
+                        f"⚠️  Signing failed (ignored) for {target.name}: {e}"))
+                return
+        print(t("✅ Developer ID 签名完成（hardened runtime）",
+                "✅ Developer ID signing complete (hardened runtime)"))
+        print(t(
+            "   下一步可用 xcrun notarytool submit ... 提交公证",
+            "   Next: submit for notarization with xcrun notarytool submit ...",
+        ))
+        return
+
+    command = [codesign, "--force", "--sign", "-", str(app_path)]
     try:
-        subprocess.run(
-            [codesign, "--force", "--deep", "--sign", "-", str(app_path)],
-            check=True,
-        )
+        subprocess.run(command, check=True)
         print(t("✅ ad-hoc 签名完成", "✅ Ad-hoc signing complete"))
     except (subprocess.CalledProcessError, OSError) as e:
         print(t(f"⚠️  ad-hoc 签名失败（忽略）: {e}",
@@ -317,13 +352,10 @@ def write_checksums(paths: List[Path], arch: str) -> Path:
     Returns:
         Path: 生成的校验和文件路径
     """
-    lines = []
-    for path in paths:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        lines.append(f"{digest}  {path.name}")
-    checksum_file = DIST / f"SHA256SUMS-macos-{arch}.txt"
-    checksum_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return checksum_file
+    # 分块计算在 buildlib 里（旧实现一次性 read_bytes 整个 .app 打包产物）
+    return buildlib.write_checksums(
+        paths, DIST / f"SHA256SUMS-macos-{arch}.txt", arcname=True,
+    )
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:

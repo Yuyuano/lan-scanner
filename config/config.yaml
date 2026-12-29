@@ -1,22 +1,23 @@
 # LAN Scanner 配置文件
+#
+# 约定：本文件中的**每一个键都有真实消费点**。若某个键"调了没反应"，
+# 那是 bug 而不是可选项——新增配置项时请同步补上读取它的代码与测试。
 
 # 界面语言 / UI language: auto（跟随系统 / follow system）、zh、en
 language: auto
 
 # 扫描配置
 scanner:
-  # 并发线程数
+  # 并发线程数（1-1024）
   max_workers: 100
-  # Ping超时时间（秒）
+  # Ping 超时时间（秒，0.1-10）
   ping_timeout: 1
-  # 端口扫描超时（秒）
+  # 端口扫描超时（秒，0.05-10）
   port_timeout: 0.5
   # 是否反向解析主机名（关闭可显著加快扫描）
   resolve_hostnames: true
   # 主机名解析整体超时（秒），避免 DNS 无响应时长时间阻塞
   hostname_timeout: 3
-  # 扫描间隔（秒）
-  scan_interval: 300
   # 是否扫描端口
   scan_ports: true
   # 常见端口列表。也可以写成表达式（字符串），支持范围与多种分隔符，
@@ -49,49 +50,36 @@ scanner:
 
 # 网络配置
 network:
-  # 自动发现网段
-  auto_discover: true
-  # 扫描的网段列表（留空则自动发现）
+  # 扫描的网段列表（留空则自动发现本机所在网段）
   networks: []
-  # 排除的IP列表
+  # 扫描时排除的 IP / 网段（支持单 IP 与 CIDR），例如：
+  #   exclude_ips:
+  #     - 127.0.0.1
+  #     - 192.168.1.1
+  #     - 192.168.1.200/29
   exclude_ips:
     - 127.0.0.1
-  # 是否扫描虚拟网桥
-  scan_bridges: true
 
-# 数据库配置
+# 数据库配置（扫描历史 / diff 使用 SQLite；打包产物请用绝对路径或留空，
+# 留空时自动落在用户数据目录，避免写只读的安装目录）
 database:
-  # 数据库类型：sqlite, mysql, postgresql
+  # 数据库类型：sqlite
   type: sqlite
-  # SQLite路径
-  sqlite_path: ./data/lan_scanner.db
-  # MySQL配置
-  mysql:
-    host: localhost
-    port: 3306
-    user: root
-    password: ""
-    database: lan_scanner
-  # PostgreSQL配置
-  postgresql:
-    host: localhost
-    port: 5432
-    user: postgres
-    password: ""
-    database: lan_scanner
+  # SQLite 路径；留空 = <用户数据目录>/lan_scanner.db
+  sqlite_path: ""
 
 # 日志配置
 logging:
-  # 日志级别：DEBUG, INFO, WARNING, ERROR
+  # 日志级别：DEBUG, INFO, WARNING, ERROR, CRITICAL
   level: INFO
-  # 日志文件路径
+  # 日志文件路径；相对路径在打包产物中会自动落到用户数据目录
   file: ./logs/lan_scanner.log
-  # 日志轮转大小（MB）
+  # 单个日志文件的最大大小（MB），1-1024
   max_size: 10
-  # 保留日志文件数
+  # 保留的历史日志文件数量，0-100
   backup_count: 5
 
-# 告警配置
+# 告警配置（--watch 定时守护时使用）
 alert:
   # 是否启用告警
   enabled: false
@@ -101,10 +89,10 @@ alert:
   device_offline: true
   # 新设备发现告警
   new_device: true
-  # 通知方式：email, webhook, telegram
+  # 通知方式：webhook, email
   methods:
     - webhook
-  # Webhook配置
+  # Webhook 配置（URL 必须是 https，除非命令行显式 --allow-http）
   webhook:
     url: ""
     method: POST
@@ -119,24 +107,19 @@ alert:
 
 # 导出配置
 export:
-  # 默认导出格式：csv, json, html, pdf
+  # 默认导出格式：csv, json, html, markdown
   format: csv
-  # 导出目录
+  # 导出目录（相对路径落在可写基准目录下；绝对路径必须在基准目录之内）
   directory: ./output
-  # 是否自动导出
-  auto_export: false
 
 # 高级配置
 advanced:
-  # 是否使用ARP扫描
+  # 是否用 ARP 表补全 MAC（关闭后厂商/设备类型无法识别）
   use_arp: true
-  # 是否使用SNMP
-  use_snmp: false
-  # SNMP社区字符串
-  snmp_community: public
-  # 是否检测操作系统
+  # 是否按端口特征猜测操作系统（结果多出 os_guess 字段）
   os_detection: true
-  # 是否进行设备指纹识别
-  fingerprinting: true
-  # MAC厂商数据库路径
+  # 是否对 HTTP 类开放端口抓取服务标识（结果多出 banner 字段）
+  # 开启后每台设备会对 80/8080/8888 等端口额外发一次 HEAD 请求
+  banner_grab: false
+  # MAC 厂商数据库路径
   mac_vendor_db: ./config/mac_vendor.db

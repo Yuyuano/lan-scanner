@@ -31,9 +31,18 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install lint dependencies
         # checker 通过 src.utils 导入 i18n，会触发 utils/__init__ 里的 yaml 导入
-        run: python -m pip install --disable-pip-version-check ruff pyyaml
-      - name: Ruff (syntax errors / undefined names)
-        run: python -m ruff check --isolated --select E9,F63,F7,F82 --output-format=github .
+        run: python -m pip install --disable-pip-version-check -c constraints.txt ruff mypy pyyaml
+      - name: Ruff (syntax errors / undefined names / unused imports)
+        # 全库只查致命错误；src/ 与入口脚本再加 pyflakes 全量 + import 排序。
+        # E501（行宽）与 W29x（空白）属于历史噪声，暂不纳入，避免一次炸出上百条
+        # （REVIEW.md 风险提示 2）。
+        run: |
+          python -m ruff check --isolated --select E9,F63,F7,F82 --output-format=github .
+          python -m ruff check --isolated --select E9,F63,F7,F82,F,I --ignore F401 --output-format=github src tui.py
+      - name: Mypy (strict core modules)
+        # 渐进式类型化：只对已完整注解的核心模块开 strict（见 mypy.ini）。
+        # 新增模块请同步 tools/check_types.py 的 STRICT_TARGETS。
+        run: python tools/check_types.py
       - name: PyInstaller hidden imports are in sync with src/
         run: python tools/check_pyinstaller_hidden_imports.py
 
@@ -51,11 +60,17 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: |
+            requirements-dev.txt
+            constraints.txt
       - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt -c constraints.txt
       - name: Run tests
         run: python -m pytest tests -q
+      - name: Run tests with coverage
+        # 本机基线 61%（333 用例），门槛取基线下 2-3 个百分点（REVIEW.md P0-9）。
+        # 新增代码请自带用例；提高门槛时先跑一次取新基线。
+        run: python -m pytest tests -q --cov=src --cov-report=term-missing --cov-fail-under=58
 
   package-windows:
     name: Package Windows exe + installer
@@ -78,6 +93,19 @@ jobs:
         run: python build.py
       - name: Build installer + portable zip + checksums
         run: python build_installer.py --skip-build
+      - name: Smoke test packaged exe
+        # 产物零冒烟测试是 REVIEW.md E7 的核心问题：hidden-import 漏一个
+        # 只能在用户机崩。这里至少验证 CLI 出口能启动、版本正确、能出 JSON。
+        shell: pwsh
+        run: |
+          $exe = "dist/lan-scanner/lan-scanner.exe"
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed ($LASTEXITCODE)" }
+          $json = & $exe --json --network 127.0.0.0/30 --no-ports --no-history 2>$null
+          $parsed = $json | ConvertFrom-Json
+          if ($null -eq $parsed.total_devices) { throw "invalid JSON output" }
+          Write-Host "smoke ok: total_devices=$($parsed.total_devices)"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -119,6 +147,13 @@ jobs:
         run: python build.py
       - name: Build tar.gz + AppImage
         run: python build_linux.py --skip-build
+      - name: Smoke test packaged binary
+        run: |
+          BIN="dist/lan-scanner/lan-scanner"
+          test -x "$BIN"
+          "$BIN" --version
+          OUT="$("$BIN" --json --network 127.0.0.0/30 --no-ports --no-history 2>/dev/null)"
+          echo "$OUT" | python -c "import json,sys; d=json.load(sys.stdin); assert 'total_devices' in d; print('smoke ok:', d['total_devices'])"
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -159,6 +194,13 @@ jobs:
         run: python build.py
       - name: Build .app + zip (ad-hoc signed)
         run: python build_macos.py --skip-build
+      - name: Smoke test packaged binary
+        run: |
+          BIN="dist/lan-scanner/lan-scanner"
+          test -x "$BIN"
+          "$BIN" --version
+          OUT="$("$BIN" --json --network 127.0.0.0/30 --no-ports --no-history 2>/dev/null)"
+          echo "$OUT" | python -c "import json,sys; d=json.load(sys.stdin); assert 'total_devices' in d; print('smoke ok:', d['total_devices'])"
       - name: Verify bundle architecture
         run: |
           python - <<'PY'

@@ -76,7 +76,7 @@ class TestScanPipeline:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             return set()
 
@@ -117,7 +117,7 @@ class TestForceScan:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             captured['max_workers'] = max_workers
             return set()
@@ -149,7 +149,7 @@ class TestForceScan:
         scanner = make_scanner()
         calls = []
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             calls.append((len(hosts), max_workers))
             return set()
 
@@ -209,7 +209,7 @@ class TestMultiNetworkScan:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             return set()
 
@@ -223,7 +223,7 @@ class TestMultiNetworkScan:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             return set()
 
@@ -240,7 +240,7 @@ class TestMultiNetworkScan:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             return set()
 
@@ -288,7 +288,7 @@ class TestMultiNetworkScan:
         scanner = make_scanner()
         captured = {}
 
-        def fake_scan(hosts, max_workers=None, progress=None):
+        def fake_scan(hosts, max_workers=None, progress=None, cancel_event=None):
             captured['hosts'] = list(hosts)
             return set()
 

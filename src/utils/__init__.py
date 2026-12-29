@@ -4,13 +4,13 @@
 工具模块
 """
 
+from .config import load_config, save_config
+from .export import Exporter
 from .logger import (
     is_console_enabled,
     set_console_enabled,
     setup_logger,
 )
-from .config import load_config, save_config
-from .export import Exporter
 from .mac import (
     extract_oui,
     format_mac,
@@ -26,11 +26,10 @@ from .network import (
     get_gateway,
     get_local_ip,
     get_mac_address,
-    get_network_interfaces,
     get_networks,
     is_port_open,
-    parse_networks,
     parse_network,
+    parse_networks,
     parse_port_spec,
     ping,
     resolve_dns,
@@ -64,7 +63,6 @@ __all__ = [
     "get_networks",
     "get_arp_table",
     "get_mac_address",
-    "get_network_interfaces",
     "is_port_open",
     "parse_network",
     "parse_networks",

@@ -43,3 +43,7 @@ data/
 # ---- 本地草稿 / 会话导出（不应进入版本库） ----
 1.py
 chat_export_*.md
+
+# ---- 工具残留（Agent / ACL 恢复备份，与项目无关） ----
+undefined/
+.acl-recovery/

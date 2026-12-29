@@ -63,7 +63,9 @@ class TestPingScanner:
             mock_batch.return_value = [('192.168.1.1', True)]
             alive = self.scanner.scan_hosts(['192.168.1.1'], max_workers=64)
             assert alive == {'192.168.1.1'}
-            mock_batch.assert_called_once_with(['192.168.1.1'], max_workers=64, progress=None)
+            mock_batch.assert_called_once_with(
+                ['192.168.1.1'], max_workers=64, progress=None, cancel_event=None
+            )
 
 
 class TestParseNetwork:

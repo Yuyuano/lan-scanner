@@ -4,10 +4,26 @@
 
 | File | Trigger | Jobs |
 |------|---------|------|
-| `.github/workflows/ci.yml` | push/PR to `main`, manual | `lint` (ruff + hidden-import sync), `test` (Windows/Linux/macOS matrix), non-PR: `package-windows`, `package-linux` (x86_64 + aarch64), `package-macos` (arm64 + x86_64) |
+| `.github/workflows/ci.yml` | push/PR to `main`, manual | `lint` (ruff + mypy + hidden-import sync), `test` (Windows/Linux/macOS matrix, incl. coverage gate), non-PR: `package-windows`, `package-linux` (x86_64 + aarch64), `package-macos` (arm64 + x86_64) |
 | `.github/workflows/release.yml` | push tag `v*` | `verify` (tag == `__version__`, checks, tests) → `build-windows`, `build-linux` (2 arches), `build-macos` (2 arches) → `publish` |
 
-CI installs `requirements-dev.txt` (not the full historical dependency list) to avoid source-building `netifaces` etc.
+CI installs `requirements-dev.txt -c constraints.txt`, so lint/type/test/package tooling versions are pinned.
+
+## Gates (run locally with `python tools/check_all.py`)
+
+| Gate | Command | Scope |
+|------|---------|-------|
+| ruff (fatal) | `python -m ruff check --isolated --select E9,F63,F7,F82 .` | whole repo |
+| ruff (extended) | `python -m ruff check --isolated --select E9,F63,F7,F82,F,I --ignore F401 src tui.py` | `src/` + `tui.py` |
+| mypy | `python tools/check_types.py` | strict core modules listed in `mypy.ini` |
+| hidden imports | `python tools/check_pyinstaller_hidden_imports.py` | `build.py` ↔ `src/` |
+| tests | `python -m pytest tests -q` (+ `--cov-fail-under=58`) | `tests/` |
+
+**Why ruff is split in two:** `--select E,F,W,I` over the whole tree emits ~260 legacy warnings (140 `E501` line-length, 99 `W293` blank-line whitespace). Gating on those would drown real findings, so the extended set applies to `src/` + the entry points only, and `E501`/`W29x` stay out of scope until they are cleaned up.
+
+**Why mypy is staged:** see `mypy.ini` — only `src/utils/{mac,paths,i18n}.py`, `src/database/history.py` and `src/alert/notifier.py` are `strict`. Widen the set one module at a time; never relax `strict` for a module already listed.
+
+`mypy.ini` must stay **ASCII-only**: mypy parses it with the platform default encoding, so CJK comments crash it under a GBK console.
 
 ## Runners
 
@@ -18,15 +34,29 @@ CI installs `requirements-dev.txt` (not the full historical dependency list) to 
 ## Release process
 
 1. Bump `src/__init__.py:__version__`; update README version line and `CHANGELOG.md`.
-2. `pytest tests -q` and `python tools/check_pyinstaller_hidden_imports.py`.
+2. `python tools/check_all.py` (ruff + mypy + hidden imports + tests).
 3. Commit, tag, push:
    ```bash
-   git tag v1.2.0
+   git tag v1.3.0
    git push origin main
-   git push origin v1.2.0
+   git push origin v1.3.0
    ```
 4. `verify` fails if the tag does not match `__version__`; fix the version and re-tag.
 5. Check the release assets: Setup.exe, portable zip, Linux AppImage/tar.gz (2 arches), macOS zips (2 arches), per-platform `SHA256SUMS*`.
+
+## Packaged smoke tests
+
+Every `package-*` job runs the frozen binary before uploading:
+
+```bash
+dist/lan-scanner/lan-scanner --version                  # Linux / macOS
+dist/lan-scanner/lan-scanner.exe --version              # Windows
+dist/lan-scanner/lan-scanner --json --network 127.0.0.0/30 --no-ports --no-history
+```
+
+The smoke test only exists because `tui.py` dispatches on argv: without it the
+frozen build had **no CLI entry point at all** and `--hidden-import src.main`
+was dead weight. Keep `CLI_FLAGS` in `tui.py` in sync when adding CLI options.
 
 ## Publish job details
 

@@ -15,10 +15,12 @@
 import ipaddress
 import re
 import socket
+import threading
 import unicodedata
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from ..analyzer import DeviceAnalyzer, MacAnalyzer
+from ..analyzer.os_detector import OSDetector
 from ..utils.i18n import localize_value, t
 from ..utils.logger import setup_logger
 from ..utils.mac import normalize_mac
@@ -33,8 +35,8 @@ from ..utils.network import (
     parse_network,
     resolve_hostnames,
     sanitize_ports,
-    split_network_tokens,
     shrink_network,
+    split_network_tokens,
     validate_ipv4,
 )
 from .arp_scanner import ARPScanner
@@ -45,6 +47,50 @@ logger = setup_logger(__name__)
 
 # 终端输出前清除控制字符，避免主机名中的 ANSI 转义序列干扰终端（CWE-117）
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+# 主机名解析的并发上限：DNS 查询是阻塞 IO，但线程数过高会拖垮系统
+HOSTNAME_WORKERS_LIMIT = 64
+
+
+def _is_cancelled(cancel_event: Optional[threading.Event]) -> bool:
+    """
+    判断取消令牌是否已置位
+
+    Args:
+        cancel_event: 取消令牌（可为 None）
+
+    Returns:
+        bool: True 表示调用方已请求停止
+    """
+    return cancel_event is not None and cancel_event.is_set()
+
+
+def _emit_progress(
+    on_progress: Optional[callable],
+    phase: str,
+    done: int,
+    total: int,
+) -> None:
+    """
+    安全地上报阶段进度
+
+    进度回调通常跨线程更新界面（TUI 用 ``call_from_thread``）；App 卸载后该
+    调用会抛 ``RuntimeError``。旧实现没有保护，异常会中断整轮扫描，因此这里
+    统一吞掉回调异常并降级为调试日志。
+
+    Args:
+        on_progress: 阶段进度回调 on_progress(phase, done, total)
+        phase: 阶段标识
+        done: 已完成数量
+        total: 总数量
+    """
+    if on_progress is None:
+        return
+    try:
+        on_progress(phase, done, total)
+    except Exception as e:  # noqa: BLE001 - 回调异常一律不应影响扫描
+        logger.debug(t("进度回调异常（已忽略）: %s",
+                       "Progress callback error (ignored): %s"), e)
 
 
 class NetworkScanner:
@@ -60,6 +106,10 @@ class NetworkScanner:
         resolve_hostnames: bool = True,
         hostname_timeout: float = 3.0,
         port_timeout: float = 0.5,
+        exclude_ips: Optional[Sequence[str]] = None,
+        use_arp: bool = True,
+        os_detection: bool = False,
+        banner_grab: bool = False,
     ):
         """
         初始化扫描器
@@ -74,6 +124,13 @@ class NetworkScanner:
             resolve_hostnames: 是否反向解析主机名
             hostname_timeout: 主机名解析整体超时（秒）
             port_timeout: 端口连接超时（秒）
+            exclude_ips: 扫描时跳过的 IP / 网段列表（``config.yaml`` 的
+                ``network.exclude_ips``）；支持单 IP 与 CIDR
+            use_arp: 是否读取 ARP 表补全 MAC（``advanced.use_arp``）
+            os_detection: 是否按端口特征猜测操作系统并写入 ``os_guess``
+                （``advanced.os_detection``）
+            banner_grab: 是否对 HTTP 类开放端口抓取服务标识并写入 ``banner``
+                （``advanced.banner_grab``）；默认关闭，因为它会额外建连
         """
         self.max_workers = max(1, min(int(max_workers), 1024))
         self.timeout = max(0.1, float(timeout))
@@ -83,6 +140,10 @@ class NetworkScanner:
         self.ports = sanitize_ports(ports) or None
         self.resolve_hostnames_enabled = resolve_hostnames
         self.hostname_timeout = max(0.0, float(hostname_timeout))
+        self.exclude_networks = self._parse_excludes(exclude_ips)
+        self.use_arp = bool(use_arp)
+        self.os_detection = bool(os_detection)
+        self.banner_grab = bool(banner_grab)
 
         # 初始化组件
         self.ping_scanner = PingScanner(self.max_workers, self.timeout)
@@ -90,6 +151,8 @@ class NetworkScanner:
         self.arp_scanner = ARPScanner(max_workers=self.max_workers, ping_timeout=self.timeout)
         self.mac_analyzer = MacAnalyzer()
         self.device_analyzer = DeviceAnalyzer()
+        # 现成的 OSDetector 此前整类无人调用，这里接进 _build_device 产出 os_guess
+        self.os_detector = OSDetector()
 
         # 获取本机信息
         self.local_ip = self._get_local_ip()
@@ -99,6 +162,52 @@ class NetworkScanner:
         logger.info(t("扫描器初始化完成: 本机IP=%s, 网关=%s",
                       "Scanner initialized: local IP=%s, gateway=%s"),
                     self.local_ip, self.gateway)
+
+    # ==================== 排除列表 ====================
+
+    @staticmethod
+    def _parse_excludes(exclude_ips: Optional[Sequence[str]]) -> List["ipaddress.IPv4Network"]:
+        """
+        把 ``network.exclude_ips`` 解析为网段列表
+
+        配置项此前完全没有消费点。支持单 IP（视为 /32）与 CIDR；非法项
+        记录警告后跳过，避免一条写错的配置让整轮扫描失败。
+
+        Args:
+            exclude_ips: 排除的 IP / 网段表达式
+
+        Returns:
+            List[IPv4Network]: 解析后的排除网段
+        """
+        networks: List["ipaddress.IPv4Network"] = []
+        for entry in exclude_ips or ():
+            text = str(entry).strip()
+            if not text:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(text, strict=False))
+            except ValueError:
+                logger.warning(t("忽略无法解析的排除项: %s",
+                                 "Ignoring unparsable exclusion: %s"), text)
+        return networks
+
+    def _is_excluded(self, ip: str) -> bool:
+        """
+        判断 IP 是否在排除列表内
+
+        Args:
+            ip: 待判断的地址
+
+        Returns:
+            bool: True 表示应跳过
+        """
+        if not self.exclude_networks:
+            return False
+        try:
+            address = ipaddress.IPv4Address(ip)
+        except ipaddress.AddressValueError:
+            return False
+        return any(address in net for net in self.exclude_networks)
 
     # ==================== 本机信息 ====================
 
@@ -201,6 +310,7 @@ class NetworkScanner:
         shrink_large: bool = False,
         force: bool = False,
         on_progress: Optional[callable] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict]:
         """
         扫描单个网段
@@ -211,6 +321,7 @@ class NetworkScanner:
             force: 强制扫描大网段（如 /16）；为 True 时忽略 shrink_large
             on_progress: 可选阶段进度回调 on_progress(phase, done, total)。
                 phase 取值：ping / arp / ports / hostname / analyze
+            cancel_event: 可选取消令牌；置位后尽快返回已完成部分
 
         Returns:
             List[Dict]: 设备列表
@@ -223,7 +334,7 @@ class NetworkScanner:
             force_networks=[network] if force else (),
             shrink_large=shrink_large,
         )
-        return self._sweep(planned, on_progress)
+        return self._sweep(planned, on_progress, cancel_event)
 
     def scan_networks(
         self,
@@ -231,6 +342,7 @@ class NetworkScanner:
         force_networks: Optional[Sequence[str]] = None,
         shrink_large: bool = False,
         on_progress: Optional[callable] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict]:
         """
         同时扫描多个网段（合并为一批任务，而不是逐段串行）
@@ -245,6 +357,7 @@ class NetworkScanner:
             force_networks: 其中需要强制全扫描的大网段（其余大网段按 shrink_large 处理）
             shrink_large: 未强制的大网段是否自动缩小为 /24
             on_progress: 阶段进度回调 on_progress(phase, done, total)
+            cancel_event: 可选取消令牌；置位后尽快返回已完成部分
 
         Returns:
             List[Dict]: 按 IP 排序、去重后的设备列表（每台附带所属 ``network`` 字段）
@@ -259,7 +372,7 @@ class NetworkScanner:
         planned = self._plan_networks(
             tokens, force_networks=force_networks, shrink_large=shrink_large
         )
-        return self._sweep(planned, on_progress)
+        return self._sweep(planned, on_progress, cancel_event)
 
     def _plan_networks(
         self,
@@ -339,6 +452,7 @@ class NetworkScanner:
         self,
         nets: Sequence["ipaddress.IPv4Network"],
         on_progress: Optional[callable] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict]:
         """
         在合并后的地址集合上执行一轮完整扫描（ping → arp → ports → hostname → analyze）
@@ -346,12 +460,13 @@ class NetworkScanner:
         Args:
             nets: 已规划的网段列表（长度 > 1 即多网段并发扫描）
             on_progress: 阶段进度回调 on_progress(phase, done, total)
+            cancel_event: 可选取消令牌；置位后尽快返回已完成部分
 
         Returns:
             List[Dict]: 设备列表（按 IP 数值排序，含所属网段）
         """
         label = ', '.join(str(net) for net in nets)
-        hosts = self._merge_hosts(nets)
+        hosts = self._merge_hosts(nets, self.exclude_networks)
 
         if len(nets) > 1:
             logger.info(
@@ -365,50 +480,66 @@ class NetworkScanner:
                 label, len(hosts),
             )
 
+        if not hosts:
+            logger.warning(t("所有地址都在排除列表内，本轮无可扫描目标",
+                             "All addresses are excluded; nothing to scan"))
+            return []
+
         # 阶段1: 批量存活检测（大网段自动提升并发到上限）
         ping_workers = None
         if len(hosts) > MAX_HOSTS_PER_NETWORK:
             ping_workers = min(1024, max(self.max_workers, 512))
             logger.info(t("大网段扫描，Ping 并发线程数提升为 %d",
                           "Large network scan, ping concurrency raised to %d"), ping_workers)
-        if on_progress:
-            on_progress('ping', 0, len(hosts))
+        _emit_progress(on_progress, 'ping', 0, len(hosts))
         alive = self.ping_scanner.scan_hosts(
             hosts, max_workers=ping_workers,
-            progress=(lambda done, total: on_progress('ping', done, total))
+            progress=(lambda done, total: _emit_progress(on_progress, 'ping', done, total))
             if on_progress else None,
+            cancel_event=cancel_event,
         )
         if not alive:
-            logger.info(t("网段 %s 未发现存活主机", "No live host found in network %s"), label)
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info(t("扫描已取消", "Scan cancelled"))
+            else:
+                logger.info(t("网段 %s 未发现存活主机", "No live host found in network %s"), label)
             return []
 
         # 阶段2: 一次性读取 ARP 表
-        if on_progress:
-            on_progress('arp', 0, 0)
-        arp_table = self.arp_scanner.get_arp_table_map()
+        _emit_progress(on_progress, 'arp', 0, 0)
+        arp_table = self.arp_scanner.get_arp_table_map() if self.use_arp else {}
+        if not self.use_arp:
+            logger.info(t("已按配置关闭 ARP 表读取（advanced.use_arp=false）",
+                          "ARP table lookup disabled (advanced.use_arp=false)"))
 
         # 阶段3: 批量端口扫描（单一共享线程池）
         ports_map: Dict[str, List[int]] = {}
         if self.scan_ports:
             # 任务总数由 scan_many 的第一个进度回调给出，这里只发阶段切换事件
-            if on_progress:
-                on_progress('ports', 0, 0)
+            _emit_progress(on_progress, 'ports', 0, 0)
             ports_map = self.port_scanner.scan_many(
                 alive, ports=self.ports, max_workers=self.port_scanner.max_workers,
-                progress=(lambda done, total: on_progress('ports', done, total))
+                progress=(lambda done, total: _emit_progress(on_progress, 'ports', done, total))
                 if on_progress else None,
+                cancel_event=cancel_event,
             )
 
-        # 阶段4: 批量主机名解析（带整体超时）
+        # 阶段4: 批量主机名解析（带整体超时；并发按存活数上调，避免 /16 卡在 32 线程）
         hostnames: Dict[str, str] = {}
-        if self.resolve_hostnames_enabled:
-            if on_progress:
-                on_progress('hostname', 0, len(alive))
-            hostnames = resolve_hostnames(alive, timeout=self.hostname_timeout)
+        if self.resolve_hostnames_enabled and not _is_cancelled(cancel_event):
+            workers = max(1, min(HOSTNAME_WORKERS_LIMIT, len(alive)))
+            _emit_progress(on_progress, 'hostname', 0, len(alive))
+            hostnames = resolve_hostnames(
+                alive,
+                timeout=self.hostname_timeout,
+                workers=workers,
+                progress=(lambda done, total: _emit_progress(
+                    on_progress, 'hostname', done, total)) if on_progress else None,
+                cancel_event=cancel_event,
+            )
 
         # 阶段5: 统一分析
-        if on_progress:
-            on_progress('analyze', 0, len(alive))
+        _emit_progress(on_progress, 'analyze', 0, len(alive))
         owner = self._network_map(alive, nets)
         devices = [
             self._build_device(
@@ -417,10 +548,18 @@ class NetworkScanner:
             for ip in sorted(alive, key=self._ip_sort_key)
         ]
 
-        logger.info(
-            t("网段 %s 扫描完成，发现 %d 个设备", "Network %s scan complete, %d device(s) found"),
-            label, len(devices),
-        )
+        if _is_cancelled(cancel_event):
+            logger.info(
+                t("扫描已取消，返回已完成的 %d 个设备",
+                  "Scan cancelled; returning the %d device(s) found so far"),
+                len(devices),
+            )
+        else:
+            logger.info(
+                t("网段 %s 扫描完成，发现 %d 个设备",
+                  "Network %s scan complete, %d device(s) found"),
+                label, len(devices),
+            )
         return devices
 
     @staticmethod
@@ -469,20 +608,32 @@ class NetworkScanner:
             return False
 
     @staticmethod
-    def _merge_hosts(nets: Sequence["ipaddress.IPv4Network"]) -> List[str]:
+    def _merge_hosts(
+        nets: Sequence["ipaddress.IPv4Network"],
+        exclude: Optional[Sequence["ipaddress.IPv4Network"]] = None,
+    ) -> List[str]:
         """
         合并多个网段的主机地址（跨网段共享同一批扫描任务，重复地址只保留一次）
 
+        旧实现先构造成千上万个字符串做集合去重，再对每个地址 ``split('.')``
+        两次做数值排序；这里改为直接产出 ``IPv4Address``（支持哈希与比较），
+        排完序再转字符串，26 万地址时省掉一倍以上的中间对象。
+
         Args:
             nets: 已规划的网段列表
+            exclude: 需要跳过的网段（``config.yaml`` 的 ``network.exclude_ips``）
 
         Returns:
             List[str]: 去重后的主机地址列表（按 IP 数值升序）
         """
-        hosts: set = set()
+        excluded = list(exclude or ())
+        hosts = set()
         for net in nets:
-            hosts.update(str(ip) for ip in net.hosts())
-        return sorted(hosts, key=NetworkScanner._ip_sort_key)
+            for address in net.hosts():
+                if excluded and any(address in blocked for blocked in excluded):
+                    continue
+                hosts.add(address)
+        return [str(address) for address in sorted(hosts)]
 
     @staticmethod
     def _network_map(ips: Iterable[str], nets: Sequence["ipaddress.IPv4Network"]) -> Dict[str, str]:
@@ -575,7 +726,7 @@ class NetworkScanner:
         open_ports = ports_map.get(ip, [])
         hostname = hostnames.get(ip, "未知")
 
-        return {
+        device = {
             'ip': ip,
             'mac': normalized_mac or '未知',
             'vendor': vendor,
@@ -585,6 +736,23 @@ class NetworkScanner:
             'port_info': ', '.join(str(p) for p in open_ports) if open_ports else '无',
             'network': source_network or '未知',
         }
+
+        if self.os_detection:
+            # 走现成的 OSDetector 端口特征判断（不再单独发 ping，TTL 留空）
+            detected = self.os_detector.detect(ip, normalized_mac, open_ports)
+            device['os_guess'] = detected.get('os') or '未知'
+
+        # HTTP 类端口的服务标识（banner_grab 只对固定端口发探测）
+        banner = ''
+        if self.banner_grab and open_ports:
+            for port in open_ports:
+                if port in self.port_scanner.BANNER_HTTP_PORTS:
+                    banner = self.port_scanner.banner_grab(ip, port)
+                    if banner:
+                        break
+        device['banner'] = banner
+
+        return device
 
     @staticmethod
     def _ip_sort_key(ip: str) -> tuple:

@@ -303,6 +303,11 @@ class MacAnalyzer:
         """
         查询 OUI：外部库优先，其次内置表
 
+        外部库（``config/mac_vendor.db``）是用户自定义数据，可能包含内置表里
+        没有的中文厂商名。英文模式下这类名字无法被 ``localize_value`` 翻译，
+        会原样漏出，因此在首次出现时记录一条调试日志，方便排查"英文界面里
+        混入中文"的反馈（REVIEW.md I6）。
+
         Args:
             prefix: aa:bb:cc 形式前缀
 
@@ -316,9 +321,31 @@ class MacAnalyzer:
         if external:
             key = prefix.replace(':', '').upper()
             if key in external:
-                return external[key]
+                vendor = external[key]
+                self._note_untranslatable_vendor(vendor)
+                return vendor
 
         return _VENDOR_INDEX.get(prefix.lower())
+
+    @staticmethod
+    def _note_untranslatable_vendor(vendor: Optional[str]) -> None:
+        """
+        记录"外部库中文厂商名无法本地化"的提示（每台设备只提示一次足够）
+
+        Args:
+            vendor: 外部库返回的厂商名
+        """
+        if not vendor or not any('\u4e00' <= ch <= '\u9fff' for ch in vendor):
+            return
+        from ..utils.i18n import get_language
+
+        if get_language() != 'en':
+            return
+        logger.debug(
+            t("外部 OUI 库的中文厂商名在英文界面将原样显示: %s",
+              "External OUI vendor name is shown untranslated in English mode: %s"),
+            vendor,
+        )
 
     def _get_external_index(self) -> Optional[Dict[str, str]]:
         """

@@ -38,7 +38,9 @@ from typing import List, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 
+import buildlib  # noqa: E402
 from build_installer import read_version  # noqa: E402
 from src.utils.i18n import configure_language, t  # noqa: E402
 
@@ -268,9 +270,32 @@ def build_appdir(version: str, arch: str) -> Path:
     return appdir
 
 
+def _sha256_of(path: Path) -> str:
+    """
+    计算文件 SHA256（分块读取，复用 buildlib）
+
+    Args:
+        path: 文件路径
+
+    Returns:
+        str: 十六进制摘要
+    """
+    return buildlib.file_sha256(path)
+
+
 def _download_appimagetool(arch: str) -> Path:
     """
-    下载 appimagetool 到 build/tools/
+    下载 appimagetool 到 build/tools/ 并校验哈希
+
+    供应链风险：旧实现直接 ``urlretrieve`` 到目标路径并 chmod +x，一旦下载源
+    被劫持或用了镜像，就会执行任意二进制。这里的策略：
+
+    1. 先下到临时文件，**校验通过后**才改名 + 加执行位（避免半成品被执行）；
+    2. 已知架构带内置期望哈希时强校验，不匹配直接拒绝；
+    3. 没有期望哈希时（上游 ``continuous`` 每天变化，无法固定）至少打印实际
+       哈希并给出 ``APPIMAGETOOL_SHA256`` 环境变量入口，供 CI 固定使用；
+    4. 用户通过 ``--appimagetool`` / ``APPIMAGETOOL`` 提供的本地文件是显式
+       信任的，不做校验。
 
     Args:
         arch: 架构标识
@@ -279,22 +304,47 @@ def _download_appimagetool(arch: str) -> Path:
         Path: 可执行文件路径
 
     Raises:
-        SystemExit: 所有下载地址都失败
+        SystemExit: 所有下载地址都失败，或哈希校验不通过
     """
     TOOLS_DIR.mkdir(parents=True, exist_ok=True)
     target = TOOLS_DIR / f"appimagetool-{arch}.AppImage"
+    expected = os.environ.get("APPIMAGETOOL_SHA256", "").strip().lower()
     last_error: Optional[Exception] = None
 
     for template in APPIMAGETOOL_URLS:
         url = template.format(arch=arch)
+        staging = target.with_suffix(".download")
         try:
             print(t(f"⬇️  下载 appimagetool: {url}",
                     f"⬇️  Downloading appimagetool: {url}"))
-            urllib.request.urlretrieve(url, target)
+            urllib.request.urlretrieve(url, staging)
+
+            actual = _sha256_of(staging)
+            if expected and actual != expected:
+                staging.unlink(missing_ok=True)
+                print(t(
+                    f"❌ appimagetool 哈希校验失败\n   期望: {expected}\n   实际: {actual}\n"
+                    "   已删除下载文件，拒绝执行未经验证的二进制。",
+                    f"❌ appimagetool checksum mismatch\n   expected: {expected}\n"
+                    f"   actual:   {actual}\n"
+                    "   Downloaded file removed; refusing to run unverified binary.",
+                ))
+                raise SystemExit(1)
+
+            if not expected:
+                print(t(
+                    f"ℹ️  未设置 APPIMAGETOOL_SHA256，已跳过强校验。实际 SHA256: {actual}",
+                    f"ℹ️  APPIMAGETOOL_SHA256 not set; strong verification skipped. "
+                    f"Actual SHA256: {actual}",
+                ))
+
+            # 校验通过后才落盘 + 加执行位
+            staging.replace(target)
             target.chmod(target.stat().st_mode | stat.S_IXUSR)
             return target
         except (OSError, urllib.error.URLError) as e:
             last_error = e
+            staging.unlink(missing_ok=True)
             print(t(f"⚠️  下载失败: {e}", f"⚠️  Download failed: {e}"))
 
     print(t(
@@ -393,13 +443,10 @@ def write_checksums(paths: List[Path], arch: str) -> Path:
     Returns:
         Path: 生成的校验和文件路径
     """
-    lines = []
-    for path in paths:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        lines.append(f"{digest}  {path.name}")
-    checksum_file = DIST / f"SHA256SUMS-linux-{arch}.txt"
-    checksum_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return checksum_file
+    # 分块计算在 buildlib 里（旧实现一次性 read_bytes 整个 AppImage）
+    return buildlib.write_checksums(
+        paths, DIST / f"SHA256SUMS-linux-{arch}.txt", arcname=True,
+    )
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:

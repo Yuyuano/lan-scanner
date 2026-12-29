@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 [![CI](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuyuano/lan-scanner/actions/workflows/ci.yml)
 
-**v1.2.0** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
+**v1.3.0** · [GitHub](https://github.com/Yuyuano/lan-scanner) · [Releases](https://github.com/Yuyuano/lan-scanner/releases) · [CHANGELOG](CHANGELOG.md) · [MIT License](LICENSE)
 
 ---
 
@@ -114,7 +114,8 @@ python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 python -m src.main --network 192.168.1.0/24 --lang en
 
 # 5) Legacy prompt-driven entry (source-run fallback)
-python run.py
+python tui.py          # TUI
+python -m src.main     # CLI
 ```
 
 TUI shortcuts: `Enter` ticks a subnet (additive, ☑/☐), `s` scans every ticked subnet in one merged
@@ -159,7 +160,7 @@ the environment variable or config value.
 ```
 lan-scanner/
 ├── tui.py                      # TUI entry / PyInstaller build target
-├── run.py                      # legacy interactive entry (source-run fallback)
+├── run.py                      # DEPRECATED legacy interactive entry
 ├── build.py                    # shared PyInstaller onedir payload (all platforms)
 ├── build_installer.py          # Windows installer + portable zip + checksums (Inno Setup)
 ├── build_linux.py              # Linux AppImage + tar.gz + checksums
@@ -174,7 +175,6 @@ lan-scanner/
 ├── AGENTS.md                   # agent entry: commands, guardrails, context routing
 ├── README.md                   # this document (bilingual)
 ├── CHANGELOG.md                # change history
-├── IMPROVEMENTS.md             # historical performance / security / MAC improvements
 ├── LICENSE                     # MIT
 ├── config/
 │   └── config.yaml             # scanner, network, logging, export and language settings
@@ -330,8 +330,8 @@ Publish a release:
 ```bash
 # 1) bump __version__ in src/__init__.py and update README / CHANGELOG
 # 2) commit, tag and push
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 ### 🛡️ TUI log isolation
@@ -368,7 +368,7 @@ At runtime, `config/mac_vendor.db` takes precedence over the embedded table.
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.2.0
+🌐 LAN Scanner v1.3.0
    LAN device discovery tool
    Supports: device type detection | MAC vendor lookup | port scan | cross-subnet scan
 ====================================================================================
@@ -411,9 +411,9 @@ green. CI enforces the same checks.
 
 ### 📧 Contact
 
-- Author: 小特 (Yuyuan / Yuyuano)
+- Author: Yuyuan (Yuyuano)
 - Repository: https://github.com/Yuyuano/lan-scanner
-- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06 · v1.1.2: 2026-12-07 · v1.2.0: 2026-12-23
+- First release: 2026-06-16 · v1.1.0: 2026-12-02 · v1.1.1: 2026-12-06 · v1.1.2: 2026-12-07 · v1.2.0: 2026-12-23 · v1.3.0: 2026-12-29
 
 ---
 
@@ -560,7 +560,7 @@ TUI 快捷键：`回车` 勾选网段（可累加多个，☑/☐ 标记）、`s
 ```
 lan-scanner/
 ├── tui.py                      # TUI 入口 / PyInstaller 打包入口
-├── run.py                      # 旧版交互式入口（源码运行兜底）
+├── run.py                      # 已弃用的旧版交互式入口
 ├── build.py                    # 一键打包（PyInstaller onedir，跨平台共用）
 ├── build_installer.py          # Windows 安装包 + 便携版 zip + 校验和（Inno Setup）
 ├── build_linux.py              # Linux AppImage + tar.gz + 校验和
@@ -575,7 +575,6 @@ lan-scanner/
 ├── AGENTS.md                   # Agent 入口：命令、约束与上下文路由
 ├── README.md                   # 项目说明（中英双语）
 ├── CHANGELOG.md                # 变更记录
-├── IMPROVEMENTS.md             # 历史改进说明（性能 / 安全 / MAC 匹配）
 ├── LICENSE                     # MIT 许可证
 ├── config/
 │   └── config.yaml             # 扫描、网络、日志、导出与语言配置
@@ -728,8 +727,8 @@ python build_macos.py --skip-build --no-sign
 ```bash
 # 1) 修改 src/__init__.py 的 __version__，同步 README / CHANGELOG
 # 2) 提交后打标签并推送
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 ### 🛡️ TUI 日志隔离
@@ -764,7 +763,7 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ```
 ====================================================================================
-🌐 LAN Scanner v1.2.0
+🌐 LAN Scanner v1.3.0
    局域网设备探测工具
    支持：设备类型识别 | MAC厂商识别 | 端口扫描 | 跨网段扫描
 ====================================================================================
@@ -807,6 +806,6 @@ CI 会执行同样的检查。
 
 ### 📧 联系
 
-- 作者：小特（Yuyuan / Yuyuano）
+- 作者：Yuyuan（Yuyuano）
 - 仓库：https://github.com/Yuyuano/lan-scanner
-- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06 · v1.1.2：2026-12-07 · v1.2.0：2026-12-23
+- 首次发布：2026-06-16 · v1.1.0：2026-12-02 · v1.1.1：2026-12-06 · v1.1.2：2026-12-07 · v1.2.0：2026-12-23 · v1.3.0：2026-12-29

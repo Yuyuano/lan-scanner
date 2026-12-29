@@ -1,33 +1,9 @@
-# LAN Scanner - 依赖清单
+# LAN Scanner - 运行时依赖
+#
+# 实际只用两个第三方包：PyYAML（配置）与 Textual（TUI）。
+# 扫描历史 / diff 走标准库 sqlite3；告警走标准库 urllib / smtplib。
+# 历史遗留的 nmap/scapy/pandas/matplotlib/... 等 18 个包已移除（全库零引用），
+# 需要时请按 AGENTS.md 的约定同步更新本文件、requirements-dev.txt 与 CI。
 
-# 网络工具
-python-nmap>=0.7.1          # Nmap Python绑定
-scapy>=2.5.0                # 网络包处理
-netifaces>=0.11.0           # 网络接口信息
-psutil>=5.9.0               # 系统监控
-
-# 数据库
-sqlalchemy>=2.0.0           # ORM
-alembic>=1.13.0             # 数据库迁移
-redis>=5.0.0                # Redis缓存
-
-# 数据处理与可视化
-pandas>=2.1.0               # 数据处理
-matplotlib>=3.8.0           # 图表生成
-plotly>=5.18.0              # 交互式图表
-
-# 工具库
-pyyaml>=6.0.0               # YAML解析
-click>=8.1.0                # 命令行工具
-rich>=13.0.0                # 终端美化
-loguru>=0.7.0               # 日志工具
-pydantic>=2.5.0             # 数据验证
-python-dotenv>=1.0.0        # 环境变量
-
-# TUI 界面
-textual>=1.0.0              # 终端图形界面框架（tui.py / 打包产物）
-
-# 测试
-pytest>=7.4.0               # 测试框架
-pytest-asyncio>=0.23.0      # 异步测试
-pytest-cov>=4.1.0           # 覆盖率
+pyyaml>=6.0.0               # YAML 配置解析（safe_load）
+textual>=1.0.0              # TUI 框架（tui.py / 打包产物）

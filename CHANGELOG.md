@@ -1,5 +1,135 @@
 # CHANGELOG
 
+## v1.3.0 — 2026-12-29 — 可取消扫描、CLI 契约、扫描历史与告警
+
+本版按 `REVIEW.md` 的 P0 → P1 → P3-1 → P2-1 → P3-2 → P3-3 → P2-2 顺序落地。
+
+### 新增
+
+- **CLI 结构化输出与语义化退出码**：`--json`（stdout 纯 JSON，可直接 `| jq`）、
+  `--ndjson`（每台设备一行）、`--version`。退出码约定：`0` 有设备 / `1` 无设备 /
+  `2` 参数错误 / `3` 运行期错误。日志改走 stderr，不再污染 JSON。
+- **`tui.py` argv 分发**：同一个可执行文件按参数进入 TUI 或 CLI，
+  冻结产物首次具备 CLI 出口（此前 `--hidden-import src.main` 打进包也无入口）。
+- **扫描历史（SQLite）+ `--diff`**：新增 `src/database/history.py`（仅用标准库
+  `sqlite3`）。`scan_run` / `device_observation` 两张表；`--diff [last|scan_id]`
+  输出新增 / 下线 / 端口变化，`--json` 下带 `diff` 字段。设备身份以 MAC 优先、
+  IP 兜底，DHCP 换 IP 不会被误判为"下线 + 新上线"。`--no-history` 可关闭落库。
+- **告警通知（`--watch` 定时守护）**：新增 `src/alert/`，支持 webhook（POST JSON，
+  超时 + 失败重试 1 次）与 email（`SMTP` / `SMTP_SSL`）。webhook **强制 https**
+  （仅 `--allow-http` 可放行本地调试），证书校验不可关闭，日志对 URL 做脱敏。
+  `--watch N` 循环扫描并只对变化发通知，`--once` 单轮退出。
+- **`--exclude_ips` 生效**：`network.exclude_ips` 支持单 IP 与 CIDR，真正跳过目标。
+- **`advanced.os_detection`**：接入现成的 `OSDetector`，结果新增 `os_guess` 字段。
+- **`advanced.use_arp`**：可关闭 ARP 表读取。
+- **TUI 停止按钮**：`⏹ 停止` 按钮与 `x` 快捷键；`q` 在扫描中会先请求停止。
+- **`constraints.txt`**：把验证过的依赖版本钉死，CI 统一 `-c constraints.txt`。
+
+### 变更（稳定性和安全）
+
+- **扫描可取消**：`ping_batch` / `scan_many` / `scan_hosts` / `scan_networks` 新增
+  `cancel_event`。线程池由 `with`（等价 `shutdown(wait=True)`）改为
+  `shutdown(wait=False, cancel_futures=True)` —— 这是"关不掉"的根因。
+- **Ping 批量改为窗口化提交**：/16 强制扫描不再一次性创建 6.5 万个 Future。
+- **进度回调异常不再中断扫描**：`progress(...)` 全部包上保护；TUI 进度改
+  `post_message` 异步投递，不再用 `call_from_thread` 同步阻塞扫描线程。
+- **主机名解析**：整体超时后置位内部停止事件，worker 立即退出，不再累积僵尸线程；
+  并发由固定 32 改为 `min(64, 存活数)`，且阶段进度实时更新。
+- **端口扫描熔断**：同一主机连续 6 个端口静默超时即放弃其余端口。
+- **Windows 命令改用绝对路径**：`ping` / `arp` / `netstat` / `ipconfig` / `tracert` /
+  `netsh` 统一从 `%SystemRoot%\System32` 解析，消除 CWD 劫持（CWE-426）。
+- **CSV 公式注入**：判断前先 `lstrip()`（`' =cmd'` 不再绕过），并补上 `|` / `\n`。
+- **TUI 导出目录校验**：绝对路径必须落在可写基准目录或用户数据目录内，越界回退。
+  CLI 的 `-o` 同步放宽为"项目目录或用户数据目录"，与 TUI 一致。
+- **TUI 富文本注入**：主机名等动态内容统一走 `rich.text.Text`，
+  `PC-[red]evil` 不再被吞字，`[link=...]` 不再变成可点击链接。
+- **TUI 初始化异常**：`collect_environment()` 失败时显示可读错误，不再永久停在
+  "初始化中…"；网关为空时显示「未知」。
+- **日志轮转**：`FileHandler` → `RotatingFileHandler`，`logging.max_size` /
+  `backup_count` 真正生效；非 Windows 下日志文件权限收紧为 `0o600`。
+- **配置安全**：配置文件读入上限 1MB（YAML 锚点膨胀兜底）；`logging` 与
+  `network.exclude_ips` 做类型/范围校验。
+- **语言识别**：Windows 也先读 `LC_ALL` / `LC_MESSAGES` / `LANG` / `LANGUAGE`；
+  `--lang auto` 显式跟随系统，不再被 `config.yaml` 覆盖。
+- **过滤输入防抖 150ms**：上千主机时不再每敲一键重建整张表。
+- **`scan_network(end=...)` 含端点**：修正 `range(start, end)` 漏掉最后一个地址。
+- **`get_networks` 加锁**：初始化线程与手动刷新不再各跑一次 `ipconfig`。
+- **`_merge_hosts`**：直接产出 `IPv4Address` 排序，省掉大量中间字符串。
+- **`get_service_name` 不再本地化**：本地化只发生在展示/导出边界。
+
+### 移除 / 弃用
+
+- **删除 8 处零调用死代码**（"要么接进主流程，要么删"）：
+  `DeviceAnalyzer.get_device_info` / `_identify_services` / `_guess_os` /
+  `classify_devices` / `get_statistics`、`ARPScanner.get_arp_stats`、
+  `network.get_network_interfaces` 及其两个私有解析器。`OSDetector` 则相反——
+  接进 `_build_device` 产出 `os_guess`。
+- **`IMPROVEMENTS.md` 合并进 CHANGELOG 后删除**（README 与 development.md 的引用一并清理）。
+- **`ARPScanner.refresh_cache()` 默认不再清空系统邻居表**：`netsh ... delete
+  arpcache` / `ip neigh flush all` / `arp -d -a` 是系统级破坏性操作，改为必须
+  显式 `allow_system_flush=True` 才执行（当前无任何自动调用点）。
+- **`config.yaml` 十个无消费点的键已删除**（不留"调了没反应"）：
+  `scanner.scan_interval`、`network.auto_discover`、`network.scan_bridges`、
+  `export.auto_export`、`advanced.use_snmp`、`advanced.snmp_community`、
+  `advanced.fingerprinting`。`logging.max_size` / `backup_count` 由本轮实现接管。
+- **`requirements.txt` 从 20 个包收敛到 2 个**（`pyyaml`、`textual`）：其余 18 个
+  （nmap / scapy / pandas / matplotlib / plotly / redis / alembic / click / rich /
+  loguru / pydantic / dotenv 等）全库零引用。
+- **打包不再内联 SQLAlchemy**：`src.database.db_manager` / `models` 改为
+  `--exclude-module`，每平台少背约 30MB。`src/database/` 目录本身保留。
+  `tools/check_pyinstaller_hidden_imports.py` 增加 `EXCLUDED_PREFIXES` 排除清单。
+- **`build.py` 缺 PyInstaller 时不再自动 `pip install`**：直接报错并提示用
+  `-c constraints.txt` 安装固定版本（旧行为不锁版本，产物不可复现）。
+- **安装包不再给 `{app}\output` 授 `users-modify`**：Program Files 下的全用户可写
+  目录等于允许任意本地用户投放可执行文件；导出改落 `%APPDATA%\LAN Scanner\output`。
+- **`run.py` 标记弃用**：启动打印迁移提示，下个版本移除。补齐 `_safe_text`
+  （CWE-117，与 CLI/TUI 表格一致）。
+- **新增 `tools/buildlib.py`**：收拢 4 份 `_force_utf8_console`、3 份
+  `write_checksums`（统一分块读取，修掉 Linux/macOS 一次读整个 AppImage 的问题）、
+  `read_version` / `ensure_payload` / `detect_arch`。
+- **appimagetool 下载改为校验后执行**（供应链）：先落临时文件，校验通过才改名 +
+  加执行位；`APPIMAGETOOL_SHA256` 设置时强校验，不匹配直接删除并拒绝执行；
+  未设置时打印实际哈希供 CI 固定。
+- **Windows 安装包支持 Authenticode 签名**：`build_installer.py` 新增
+  `--sign <pfx>` / `--sign-password` / `--timestamp-url`（或 `SIGN_PFX` /
+  `SIGN_PFX_PASSWORD` / `SIGNTOOL` 环境变量），同时签名主程序 exe 与安装包，
+  并在生成 SHA256SUMS **之前**完成——只签安装包的话装完后运行的 exe 仍会被拦。
+- **macOS 签名改用 hardened runtime**：`MACOS_SIGN_IDENTITY` 存在时用
+  `--options runtime` 逐层签名（内层 → 启动器 → bundle），可直接
+  `notarytool submit` 公证；去掉已被 Apple 废弃的 `--deep`。
+- **`banner_grab()` 接入主流程**（`advanced.banner_grab`，默认关闭）：只对 HTTP
+  类端口发探测，IP 过 `validate_ipv4()`、限制端口白名单，响应取 `Server:` 头
+  并清控制字符 + 截断 60 字符。结果新增 `banner` 字段。
+
+### 测试与 CI
+
+- 新增 `tests/test_cancellation.py`、`tests/test_tui_cancel.py`、
+  `tests/test_diff_ui.py`、`tests/test_history_alert.py`、`tests/test_utils_gaps.py`、
+  `tests/test_banner_os.py`、`tests/test_ping_native.py`、`tests/test_signing.py`；
+  用例数 166 → 422。
+- 修掉 GBK 控制台下的 `UnicodeDecodeError`（`test_platform.py` 显式指定编码），
+  不再依赖 `PYTHONUTF8=1` 掩盖。
+- CI：ruff 在 `src/` 与 `tui.py` 上扩展为 `E9,F63,F7,F82,F,I`；
+  新增 mypy 类型检查步骤；新增覆盖率门槛 `--cov-fail-under=58`（基线 61%）；
+  三个 package job 均新增产物冒烟（`--version` + `--json` 解析）。
+- 补齐 REVIEW 列出的测试空白：`export.to_json`、`config` 的容错/夹取/合并、
+  `paths` 的 Windows 分支、`_decode_output` 的 GBK 回退、`get_arp_table` 回退链。
+
+### 工程化：静态审查工具
+
+- **新增 `mypy.ini` + `tools/check_types.py`**：渐进式类型检查。只对已完成注解的
+  核心模块开 `strict`（`utils/mac.py`、`utils/paths.py`、`utils/i18n.py`、
+  `database/history.py`、`alert/notifier.py`），当前 **0 错误**；其余模块
+  通过 `follow_imports = silent` 暂不纳入，可逐个迁移。
+  注：`mypy.ini` 必须保持 **纯 ASCII**，mypy 用平台默认编码解析它（GBK 控制台下
+  中文注释会直接崩溃）。
+- **新增 `tools/check_all.py`**：一键跑 ruff → ruff-strict → mypy → hidden-import
+  同步 → 测试，结尾打印汇总；支持 `--skip-tests` / `--only <ruff|mypy|imports|tests>`。
+- ruff 分级：全库仍只查致命错误；`src/` 与入口脚本额外查 pyflakes 全量 + import
+  排序（`E9,F63,F7,F82,F,I`）。`E501` 行宽与 `W29x` 空白仍不纳入——一次性放开会
+  炸出约 260 条历史噪声。
+- `requirements-dev.txt` / `constraints.txt` 增加 `mypy`（钉死 `2.5.0`）。
+
 ## v1.2.0 — 2026-12-23 — 多端口与多网段同时扫描
 
 ### 新增

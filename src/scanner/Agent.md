@@ -31,6 +31,27 @@ run share exactly one pipeline (`_plan_networks()` → `_sweep()`):
 `NetworkScanner.effective_ports()` is the public way for CLI/TUI to report which ports a run will use;
 `ports=` accepts a list or an expression such as `"22,8000-8100"`.
 
+## Cancellation
+
+Every batch entry point takes an optional `cancel_event: threading.Event`:
+`ping_batch()`, `scan_hosts()`, `scan_many()`, `scan_network()`, `scan_networks()`,
+`_sweep()`, `resolve_hostnames()`.
+
+- **Never wrap the pool in `with ThreadPoolExecutor(...)`.** That exits via
+  `shutdown(wait=True)`, which is why a /16 scan could not be stopped. Use an
+  explicit `try/finally` with `shutdown(wait=False, cancel_futures=True)`.
+  In-flight sockets/subprocesses still finish (0.5–1s) — that is the accepted
+  bound, not an instant interrupt.
+- Cancellation returns **partial results**, never an empty list: whatever was
+  already discovered is still useful.
+- Progress callbacks are wrapped (`_emit_progress` / `_safe_progress`): a
+  `RuntimeError` from an unmounted TUI must not break the scan loop.
+- Ping and port batches submit through a bounded FIFO window
+  (`INFLIGHT_WINDOW_FACTOR`); never pre-submit every address — a /16 would
+  allocate tens of thousands of futures.
+- `PortScanner.DEAD_HOST_TIMEOUT_LIMIT` (6) short-circuits the remaining ports
+  of a host that keeps timing out.
+
 ## Guardrails
 
 - **Never reintroduce per-host `arp` calls.** `get_mac_address(ip)` is only for single-host callers; batch scans share the one ARP map.
@@ -42,8 +63,10 @@ run share exactly one pipeline (`_plan_networks()` → `_sweep()`):
   that re-reads the ARP table and re-pays pool setup for every segment.
 - Validate every IP entering a subprocess with `utils.network.validate_ipv4()` (CWE-88 option injection).
 - Resolve external tools with `utils.network.which_tool()` and build ping args with `utils.network.build_ping_command()`; `-W` is seconds on Linux, milliseconds on macOS.
+- **On Windows every tool goes through `utils.network.windows_system_tool()`** (`ping` / `arp` / `netstat` / `ipconfig` / `tracert` / `netsh`), which resolves `%SystemRoot%\System32\*.exe`. `CreateProcess` searches the current working directory, so a bare name lets a dropped `ping.exe` hijack a portable install (CWE-426).
 - Always pass `timeout=` to `subprocess.run()`; keep platform branches (`os.name == 'nt'`, `sys.platform == 'darwin'`) separate.
 - Populate the system ARP cache before reading it, then filter by the parsed network object (`ipaddress`), not string prefixes.
+- `ARPScanner.refresh_cache()` flushes the **system** neighbour table only when the caller passes `allow_system_flush=True`; the default only clears the in-process cache.
 - Preserve the `MAX_WORKERS_LIMIT` and progress throttling behaviour.
 
 ## Large networks
@@ -58,6 +81,7 @@ Multi-subnet runs are additionally bounded by `MAX_NETWORKS_PER_SCAN` (segment c
 - `tests/test_scanner.py` — ping/port/ARP units.
 - `tests/test_scanner_pipeline.py` — orchestration, ARP reuse, force/shrink paths, multi-subnet single-sweep behaviour.
 - `tests/test_multi_scan.py` — port/subnet expression parsing, CLI multi-value flags, port windowing.
-- `tests/test_platform.py` — ping args, ARP/ifconfig parsing, large-network platform helpers.
+- `tests/test_cancellation.py` — `cancel_event` propagation and the 0.5s stop bound, hostname timeout ceiling, port-breaker, `exclude_ips`.
+- `tests/test_platform.py` — ping args, ARP/ifconfig parsing, large-network platform helpers, `windows_system_tool`.
 
-Run `pytest tests/test_scanner.py tests/test_scanner_pipeline.py tests/test_multi_scan.py tests/test_platform.py -q` after touching this module.
+Run `pytest tests/test_scanner.py tests/test_scanner_pipeline.py tests/test_multi_scan.py tests/test_cancellation.py tests/test_platform.py -q` after touching this module.

@@ -61,6 +61,40 @@ MAX_NETWORKS_PER_SCAN = 256
 MAX_TOTAL_HOSTS_PER_SCAN = 262144
 
 _networks_cache: Optional[List[str]] = None
+# 缓存锁：TUI 初始化线程与手动刷新可能同时调用 get_networks()，
+# 无锁时两路会各跑一次 ipconfig/ip（旧实现的竞态）
+_networks_cache_lock = threading.Lock()
+
+
+def windows_system_tool(name: str, *system_relative: str) -> str:
+    """
+    返回 Windows 系统工具的绝对路径
+
+    Windows 的 ``CreateProcess`` 搜索顺序包含**当前工作目录**，因此从下载
+    目录或便携版目录启动时，同目录下的恶意 ``ping.exe`` 会被优先执行
+    （CWE-426，不受信搜索路径）。非 Windows 分支早已用 :func:`which_tool`
+    固定绝对路径，Windows 反而缺失；这里统一从 ``%SystemRoot%\\System32``
+    取绝对路径，找不到再回退命令名。
+
+    Args:
+        name: 命令名（用于回退）
+        system_relative: System32 下的相对路径（如 ``ping.exe``）
+
+    Returns:
+        str: 可执行文件的绝对路径；无法定位时返回命令名
+    """
+    if os.name != 'nt':
+        return name
+
+    system_root = os.environ.get('SystemRoot') or os.environ.get('WINDIR')
+    if not system_root:
+        return name
+
+    for relative in system_relative or (f'{name}.exe',):
+        candidate = os.path.join(system_root, 'System32', relative)
+        if os.path.isfile(candidate):
+            return candidate
+    return name
 
 
 def _decode_output(data: Union[bytes, str, None]) -> str:
@@ -160,7 +194,8 @@ def build_ping_command(ip: str, timeout: float) -> List[str]:
         List[str]: 可直接交给 subprocess 的命令参数
     """
     if os.name == 'nt':
-        return ['ping', '-n', '1', '-w', str(max(1, int(timeout * 1000))), ip]
+        return [windows_system_tool('ping'), '-n', '1', '-w',
+                str(max(1, int(timeout * 1000))), ip]
 
     ping = which_tool('ping', *_PING_PATHS) or 'ping'
     if sys.platform == 'darwin':
@@ -263,7 +298,7 @@ def gateway_from_netstat(output: str) -> Optional[str]:
 
 def _gateway_windows(timeout: float) -> Optional[str]:
     """Windows：netstat -rn 的 0.0.0.0 行"""
-    _, output = run_capture(['netstat', '-rn'], timeout)
+    _, output = run_capture([windows_system_tool('netstat'), '-rn'], timeout)
     return gateway_from_netstat(output)
 
 
@@ -744,7 +779,7 @@ def _is_usable_host_ip(value: str) -> bool:
 def _networks_windows(timeout: float) -> List[str]:
     """从 ipconfig 输出解析网段（地址行 + 掩码行成对出现）"""
     networks: List[str] = []
-    _, output = run_capture(['ipconfig'], timeout)
+    _, output = run_capture([windows_system_tool('ipconfig')], timeout)
     pending_ip: Optional[str] = None
     for line in output.splitlines():
         for addr in IPV4_RE.findall(line):
@@ -810,27 +845,32 @@ def get_networks(refresh: bool = False) -> List[str]:
     if _networks_cache is not None and not refresh:
         return list(_networks_cache)
 
-    networks: List[str] = []
-    try:
-        if os.name == 'nt':  # Windows
-            networks = _networks_windows(10)
-        elif sys.platform == 'darwin':  # macOS
-            networks = _networks_darwin(10)
-        else:  # Linux
-            networks = _networks_linux(10)
-    except (subprocess.SubprocessError, OSError) as e:
-        logger.error(t("获取网段失败: %s", "Failed to get local networks: %s"), e)
+    # 加锁：TUI 初始化线程与手动刷新可能同时进入，无锁会各跑一次 ipconfig
+    with _networks_cache_lock:
+        if _networks_cache is not None and not refresh:
+            return list(_networks_cache)
 
-    # 去重并保持顺序
-    seen = set()
-    unique = []
-    for net in networks:
-        if net not in seen:
-            seen.add(net)
-            unique.append(net)
+        networks: List[str] = []
+        try:
+            if os.name == 'nt':  # Windows
+                networks = _networks_windows(10)
+            elif sys.platform == 'darwin':  # macOS
+                networks = _networks_darwin(10)
+            else:  # Linux
+                networks = _networks_linux(10)
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.error(t("获取网段失败: %s", "Failed to get local networks: %s"), e)
 
-    _networks_cache = unique
-    return list(unique)
+        # 去重并保持顺序
+        seen = set()
+        unique = []
+        for net in networks:
+            if net not in seen:
+                seen.add(net)
+                unique.append(net)
+
+        _networks_cache = unique
+        return list(unique)
 
 
 def parse_arp_output(output: str) -> Dict[str, str]:
@@ -882,7 +922,7 @@ def get_arp_table(timeout: float = 10.0) -> Dict[str, str]:
         Dict[str, str]: IP -> MAC
     """
     if os.name == 'nt':
-        commands = [['arp', '-a']]
+        commands = [[windows_system_tool('arp'), '-a']]
     elif sys.platform == 'darwin':
         # macOS 自带 /usr/sbin/arp（没有 iproute2）
         arp = which_tool('arp', *_BSD_TOOL_PATHS['arp']) or 'arp'
@@ -969,14 +1009,21 @@ def resolve_hostnames(
     ips: Iterable[str],
     timeout: float = 3.0,
     workers: int = 32,
+    progress: Optional[callable] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, str]:
     """
     批量反向解析主机名
+
+    整体超时后会把内部取消事件置位，让仍在阻塞 ``gethostbyaddr`` 的守护线程
+    在返回后立刻退出；否则连续扫描会不断累积 32×N 个僵尸线程。
 
     Args:
         ips: IP地址集合
         timeout: 整体超时时间（秒）
         workers: 并发解析数量上限
+        progress: 可选进度回调 progress(done, total)，节流为约 100 次
+        cancel_event: 可选外部取消令牌
 
     Returns:
         Dict[str, str]: IP -> 主机名
@@ -985,14 +1032,21 @@ def resolve_hostnames(
     if not targets:
         return {}
 
+    total = len(targets)
     results: Dict[str, str] = {}
     lock = threading.Lock()
     task_queue: "queue.Queue[str]" = queue.Queue()
     for ip in targets:
         task_queue.put(ip)
 
+    # 内部取消事件：整体超时或外部取消时置位，worker 在两次解析之间即可退出
+    stop = threading.Event()
+    completed = 0
+    progress_step = max(1, total // 100)
+
     def _worker() -> None:
-        while True:
+        nonlocal completed
+        while not stop.is_set():
             try:
                 ip = task_queue.get_nowait()
             except queue.Empty:
@@ -1005,9 +1059,19 @@ def resolve_hostnames(
 
             with lock:
                 results[ip] = hostname
+                completed += 1
+                done = completed
+            if progress is not None and (done % progress_step == 0 or done == total):
+                try:
+                    progress(done, total)
+                except Exception as e:  # noqa: BLE001 - 回调异常不应影响解析
+                    logger.debug(
+                        t("主机名进度回调异常（已忽略）: %s",
+                          "Hostname progress callback error (ignored): %s"), e
+                    )
 
     # 固定数量的守护线程消费任务，避免为每台主机创建一个线程
-    worker_count = max(1, min(int(workers), len(targets)))
+    worker_count = max(1, min(int(workers), total))
     threads = [
         threading.Thread(target=_worker, name=f"rdns-worker-{index}", daemon=True)
         for index in range(worker_count)
@@ -1017,10 +1081,15 @@ def resolve_hostnames(
 
     deadline = time.monotonic() + max(0.0, timeout)
     for thread in threads:
+        if cancel_event is not None and cancel_event.is_set():
+            break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         thread.join(remaining)
+
+    # 整体超时 / 外部取消：置位内部事件，worker 返回后立即退出而不再接手任务
+    stop.set()
 
     return {ip: results.get(ip, "未知") for ip in targets}
 
@@ -1104,7 +1173,10 @@ def traceroute(ip: str, max_hops: int = 30) -> List[str]:
 
     try:
         if os.name == 'nt':  # Windows: tracert
-            _, output = run_capture(['tracert', '-h', str(max_hops), '-w', '2000', ip], 120)
+            _, output = run_capture(
+                [windows_system_tool('tracert'), '-h', str(max_hops), '-w', '2000', ip],
+                120,
+            )
             hops = []
             for line in output.splitlines():
                 line = line.strip()
@@ -1147,102 +1219,3 @@ def resolve_dns(hostname: str) -> Optional[str]:
             t("DNS解析失败 %s: %s", "DNS resolution failed %s: %s"), hostname, e
         )
         return None
-
-
-def _interfaces_from_ip_addr(output: str) -> List[dict]:
-    """解析 ``ip -4 addr show`` 输出"""
-    interfaces: List[dict] = []
-    current_interface = None
-    for line in output.split('\n'):
-        if ': ' in line and 'inet ' not in line:
-            parts = line.split(':')
-            if len(parts) >= 2:
-                current_interface = {
-                    'name': parts[1].strip().split('@')[0],
-                    'ip': None,
-                    'cidr': None,
-                }
-        elif 'inet ' in line and current_interface:
-            parts = line.strip().split()
-            for i, part in enumerate(parts):
-                if part == 'inet':
-                    ip_cidr = parts[i + 1]
-                    ip, cidr = ip_cidr.split('/')
-                    current_interface['ip'] = ip
-                    current_interface['cidr'] = int(cidr)
-                    interfaces.append(current_interface)
-                    current_interface = None
-                    break
-    return interfaces
-
-
-def _interfaces_from_ifconfig(output: str) -> List[dict]:
-    """解析 ifconfig 输出（Linux / macOS 通用）"""
-    interfaces: List[dict] = []
-    current: Optional[dict] = None
-    for line in output.splitlines():
-        header = re.match(r'^([A-Za-z0-9_.\-]+):\s+flags=', line)
-        if header:
-            current = {'name': header.group(1), 'ip': None, 'cidr': None}
-            continue
-        match = _IFCONFIG_INET_RE.search(line)
-        if not match or current is None:
-            continue
-        ip, cidr, netmask = match.groups()
-        if cidr:
-            prefix = int(cidr)
-        elif netmask:
-            prefix = _netmask_to_prefix(netmask)
-        else:
-            prefix = None
-        if prefix is not None:
-            interfaces.append({
-                'name': current['name'],
-                'ip': ip,
-                'cidr': prefix,
-            })
-    return interfaces
-
-
-def get_network_interfaces() -> List[dict]:
-    """
-    获取网络接口信息（Linux / macOS）
-
-    Windows 下没有 ``ip`` / ``ifconfig`` 的统一文本输出，直接返回空列表；
-    TUI 的网段发现走 :func:`get_networks`（Windows 使用 ipconfig）。
-
-    Returns:
-        List[dict]: 接口列表，元素形如 ``{'name', 'ip', 'cidr'}``
-    """
-    if os.name == 'nt':
-        return []
-
-    try:
-        if sys.platform == 'darwin':
-            ifconfig = which_tool(
-                'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
-            )
-            if ifconfig:
-                _, output = run_capture([ifconfig, '-a'], 10)
-                return _interfaces_from_ifconfig(output)
-            return []
-
-        ip_tool = which_tool('ip', '/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip')
-        if ip_tool:
-            _, output = run_capture([ip_tool, '-4', 'addr', 'show'], 10)
-            interfaces = _interfaces_from_ip_addr(output)
-            if interfaces:
-                return interfaces
-
-        ifconfig = which_tool(
-            'ifconfig', '/sbin/ifconfig', '/usr/sbin/ifconfig', '/usr/bin/ifconfig'
-        )
-        if ifconfig:
-            _, output = run_capture([ifconfig, '-a'], 10)
-            return _interfaces_from_ifconfig(output)
-    except (subprocess.SubprocessError, OSError, ValueError) as e:
-        logger.error(
-            t("获取网络接口失败: %s", "Failed to get network interfaces: %s"), e
-        )
-
-    return []

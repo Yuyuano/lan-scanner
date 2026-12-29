@@ -9,11 +9,18 @@ import ctypes
 import os
 import socket
 import subprocess
-from typing import Iterable, List, Optional, Set, Tuple
+import threading
+from collections import deque
+from typing import Deque, Iterable, List, Optional, Set, Tuple
 
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
-from ..utils.network import build_ping_command, validate_ipv4, which_tool
+from ..utils.network import (
+    build_ping_command,
+    validate_ipv4,
+    which_tool,
+    windows_system_tool,
+)
 
 logger = setup_logger(__name__)
 
@@ -21,6 +28,12 @@ logger = setup_logger(__name__)
 # 每 4096 个地址输出一次，方便观察长时间扫描。
 PROGRESS_MIN_TASKS = 4096
 PROGRESS_INTERVAL = 4096
+
+# 同时在途的 Ping 任务窗口（workers 的倍数）。
+# 旧实现一次性 submit 全部地址，/16 强制扫描会瞬间创建 6.5 万个 Future 与
+# 同尺寸字典（数百 MB）；改为按窗口提交后内存占用与地址总数无关。
+INFLIGHT_WINDOW_FACTOR = 16
+MIN_INFLIGHT_WINDOW = 256
 
 # 原生 ICMP 探测负载（32 字节，与 Windows ping 默认一致）
 _ICMP_PAYLOAD = b'abcdefghijklmnopqrstuvwabcdefghi'
@@ -79,6 +92,27 @@ def _load_icmp_api():
 
 _ICMP_API = _load_icmp_api()
 _INVALID_HANDLE = ctypes.c_void_p(-1).value if os.name == 'nt' else None
+
+
+def _safe_progress(progress: Optional[callable], done: int, total: int) -> None:
+    """
+    调用进度回调，吞掉回调自身的异常
+
+    进度回调常常横跨线程更新界面（TUI 用 ``call_from_thread``）；App 卸载后
+    该调用会抛 ``RuntimeError``。旧实现没有保护，异常会直接跳出扫描主循环，
+    再叠加线程池 ``wait=True`` 导致"扫描关不掉"。回调失败不该中断扫描本身。
+
+    Args:
+        progress: 进度回调 progress(done, total)
+        done: 已完成任务数
+        total: 任务总数
+    """
+    if progress is None:
+        return
+    try:
+        progress(done, total)
+    except Exception as e:  # noqa: BLE001 - 回调异常一律不应影响扫描
+        logger.debug(t("进度回调异常（已忽略）: %s", "Progress callback error (ignored): %s"), e)
 
 
 def _icmp_ping_windows(ip: str, timeout_ms: int, api: tuple) -> Optional[bool]:
@@ -194,6 +228,7 @@ class PingScanner:
         ips: Iterable[str],
         max_workers: Optional[int] = None,
         progress: Optional[callable] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Tuple[str, bool]]:
         """
         批量Ping多个主机
@@ -204,6 +239,8 @@ class PingScanner:
                 强制扫描大网段时由调用方调高以提升吞吐
             progress: 可选进度回调 progress(done, total)，节流为约 100 次；
                 TUI 等图形界面用于实时显示进度
+            cancel_event: 可选取消令牌；置位后尽快返回已完成的结果，
+                取消所有尚未开始的探测任务
 
         Returns:
             List[Tuple[str, bool]]: (IP, 是否存活) 元组列表
@@ -220,18 +257,38 @@ class PingScanner:
         # 结果按输入顺序返回，便于调用方对应 IP 与状态
         results: List[Optional[Tuple[str, bool]]] = [None] * len(targets)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            future_to_index = {
-                executor.submit(self.ping, ip): (idx, ip)
-                for idx, ip in enumerate(targets)
-            }
+        total = len(targets)
+        workers = max(1, min(workers, total))
+        window = min(max(MIN_INFLIGHT_WINDOW, workers * INFLIGHT_WINDOW_FACTOR), total)
+        # 回调节流：每 1% 通知一次，避免高频回调拖慢扫描
+        progress_step = max(1, total // 100)
 
-            total = len(targets)
-            completed = 0
-            # 回调节流：每 1% 通知一次，避免高频回调拖慢扫描
-            progress_step = max(1, total // 100)
-            for future in concurrent.futures.as_completed(future_to_index):
-                idx, ip = future_to_index[future]
+        task_iter = iter(enumerate(targets))
+        completed = 0
+        cancelled = False
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        try:
+            inflight: Deque[Tuple[concurrent.futures.Future, int, str]] = deque()
+
+            def _fill() -> None:
+                """补充在途任务，直到窗口填满或地址耗尽"""
+                while len(inflight) < window:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    try:
+                        idx, ip = next(task_iter)
+                    except StopIteration:
+                        return
+                    inflight.append((executor.submit(self.ping, ip), idx, ip))
+
+            _fill()
+            while inflight:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+
+                future, idx, ip = inflight.popleft()
                 try:
                     results[idx] = (ip, future.result())
                 except Exception as e:  # 线程内部异常不应中断整轮扫描
@@ -244,7 +301,19 @@ class PingScanner:
                 if progress is not None and (
                     completed % progress_step == 0 or completed == total
                 ):
-                    progress(completed, total)
+                    _safe_progress(progress, completed, total)
+                _fill()
+        finally:
+            # 关键：with 块退出是 shutdown(wait=True)，在跑的探测会把退出拖到
+            # 整轮结束；这里改为不等待并取消尚未开始的任务，实现"秒退"。
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        if cancelled:
+            logger.info(
+                t("Ping 扫描已取消（已完成 %d/%d）",
+                  "Ping scan cancelled (%d/%d completed)"),
+                completed, total,
+            )
 
         return [item for item in results if item is not None]
 
@@ -253,6 +322,7 @@ class PingScanner:
         ips: Iterable[str],
         max_workers: Optional[int] = None,
         progress: Optional[callable] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Set[str]:
         """
         批量检测存活主机
@@ -261,37 +331,52 @@ class PingScanner:
             ips: 待检测的 IP 集合
             max_workers: 本次批量的并发线程数，缺省使用实例配置
             progress: 可选进度回调 progress(done, total)
+            cancel_event: 可选取消令牌
 
         Returns:
             Set[str]: 存活主机集合
         """
         return {
             ip for ip, alive in self.ping_batch(
-                ips, max_workers=max_workers, progress=progress
+                ips, max_workers=max_workers, progress=progress,
+                cancel_event=cancel_event,
             )
             if alive
         }
 
-    def scan_network(self, ip_range: str, start: int = 1, end: int = 255) -> List[str]:
+    def scan_network(
+        self,
+        ip_range: str,
+        start: int = 1,
+        end: int = 254,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> List[str]:
         """
         扫描网段内的存活主机
 
         Args:
             ip_range: IP前缀（例如: 192.168.1）
-            start: 起始IP
-            end: 结束IP
+            start: 起始IP（含）
+            end: 结束IP（含，默认 254；旧实现的 ``range(start, end)`` 会漏掉 254）
+            cancel_event: 可选取消令牌
 
         Returns:
             List[str]: 存活主机IP列表
         """
         start = max(1, int(start))
         end = min(255, int(end))
-        ip_list = [f"{ip_range}.{i}" for i in range(start, end)]
+        if end < start:
+            return []
+        # end 是"结束IP"，必须包含在内（旧实现漏掉最后一个地址）
+        ip_list = [f"{ip_range}.{i}" for i in range(start, end + 1)]
 
         logger.info(t("开始 Ping 扫描: %s.%d-%d", "Starting ping scan: %s.%d-%d"),
                     ip_range, start, end)
 
-        alive_hosts = sorted(self.scan_hosts(ip_list))
+        alive_hosts = sorted(
+            self.scan_hosts(ip_list, cancel_event=cancel_event),
+            key=lambda ip: tuple(int(part) for part in ip.split('.')),
+        )
 
         logger.info(t("Ping 扫描完成: 发现 %d 个存活主机", "Ping scan complete: %d live host(s) found"),
                     len(alive_hosts))
@@ -315,7 +400,7 @@ class PingScanner:
 
         try:
             if os.name == 'nt':
-                cmd = ['tracert', '-h', str(max_hops), '-w', '2000', ip]
+                cmd = [windows_system_tool('tracert'), '-h', str(max_hops), '-w', '2000', ip]
                 timeout = 120
             else:
                 traceroute = which_tool(

@@ -5,12 +5,22 @@
 """
 
 from datetime import datetime
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
+
 from sqlalchemy import create_engine, func
-from sqlalchemy.orm import sessionmaker, Session
-from .models import Base, Device, DevicePort, ScanResult, ScanHistory, AlertRule, AlertLog
+from sqlalchemy.orm import Session, sessionmaker
+
 from ..utils.i18n import t
 from ..utils.logger import setup_logger
+from .models import (
+    AlertLog,
+    AlertRule,
+    Base,
+    Device,
+    DevicePort,
+    ScanHistory,
+    ScanResult,
+)
 
 logger = setup_logger(__name__)
 

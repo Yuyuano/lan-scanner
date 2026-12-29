@@ -20,6 +20,10 @@ logger = setup_logger(__name__)
 
 _LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
+# 配置文件大小上限：PyYAML 的锚点/别名（billion laughs）可以在几 KB 的输入上
+# 膨胀成 GB 级对象；限制读入体积是一道低成本的兜底。
+MAX_CONFIG_BYTES = 1024 * 1024
+
 
 def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -39,17 +43,14 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
             'max_workers': 100,
             'ping_timeout': 1,
             'port_timeout': 0.5,
-            'scan_interval': 300,
             'scan_ports': True,
             'resolve_hostnames': True,
             'hostname_timeout': 3,
             'common_ports': [21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 993, 995, 1723, 3306, 3389, 5432, 5900, 8080, 8443, 8888, 9090, 10000],
         },
         'network': {
-            'auto_discover': True,
             'networks': [],
             'exclude_ips': ['127.0.0.1'],
-            'scan_bridges': True,
         },
         'database': {
             'type': 'sqlite',
@@ -97,14 +98,16 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         'export': {
             'format': 'csv',
             'directory': './output',
-            'auto_export': False,
         },
+        # 高级选项：每一项都必须有真实消费点，避免"调了没反应"
         'advanced': {
+            # 是否用 ARP 表补全 MAC（关闭后设备厂商/类型将无法识别）
             'use_arp': True,
-            'use_snmp': False,
-            'snmp_community': 'public',
+            # 是否按端口特征猜测操作系统（写入结果的 os_guess 字段）
             'os_detection': True,
-            'fingerprinting': True,
+            # 是否对 HTTP 类开放端口抓取服务标识（写入结果的 banner 字段）
+            'banner_grab': False,
+            # MAC 厂商数据库路径（相对路径由 src/analyzer/vendor_db.py 解析）
             'mac_vendor_db': './config/mac_vendor.db',
         },
     }
@@ -120,6 +123,21 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         logger.warning(t("配置文件不存在: {path}，使用默认配置",
                        "Config file not found: {path}, using defaults",
                        path=config_path))
+        return copy.deepcopy(default_config)
+
+    try:
+        size = config_file.stat().st_size
+    except OSError as e:
+        logger.error(t("无法读取配置文件: {error}，使用默认配置",
+                       "Cannot stat config file: {error}, using defaults", error=e))
+        return copy.deepcopy(default_config)
+
+    if size > MAX_CONFIG_BYTES:
+        logger.error(
+            t("配置文件过大（{size} 字节，上限 {limit}），已回退为默认配置",
+              "Config file too large ({size} bytes, limit {limit}); using defaults",
+              size=size, limit=MAX_CONFIG_BYTES)
+        )
         return copy.deepcopy(default_config)
 
     try:
@@ -189,12 +207,24 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
     scanner = config.get('scanner', {})
 
-    def _clamp(key: str, minimum: float, maximum: float, cast=float):
+    # 默认值表：非法输入必须回退到"默认值"而不是保留脏值（旧实现只 return，
+    # 于是 scanner.ping_timeout='abc' 会把字符串一路带进扫描器）
+    _defaults = {
+        'max_workers': (100, 1, 1024, int),
+        'ping_timeout': (1.0, 0.1, 10.0, float),
+        'port_timeout': (0.5, 0.05, 10.0, float),
+        'hostname_timeout': (3.0, 0.0, 30.0, float),
+    }
+
+    def _clamp(key: str, minimum: float, maximum: float, cast=float, default=None):
         try:
             value = cast(scanner.get(key))
         except (TypeError, ValueError):
-            logger.warning(t("配置项 scanner.{key} 非法，使用默认值",
-                         "Invalid config scanner.{key}, using default", key=key))
+            logger.warning(t("配置项 scanner.{key} 非法，使用默认值 {default}",
+                             "Invalid config scanner.{key}, using default {default}",
+                             key=key, default=default))
+            if default is not None:
+                scanner[key] = default
             return
         clamped = max(minimum, min(maximum, value))
         if clamped != value:
@@ -203,10 +233,8 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
                          key=key, value=value, clamped=clamped))
         scanner[key] = clamped
 
-    _clamp('max_workers', 1, 1024, int)
-    _clamp('ping_timeout', 0.1, 10.0)
-    _clamp('port_timeout', 0.05, 10.0)
-    _clamp('hostname_timeout', 0.0, 30.0)
+    for _key, (_dflt, _lo, _hi, _cast) in _defaults.items():
+        _clamp(_key, _lo, _hi, _cast, _dflt)
 
     level = str(config.get('logging', {}).get('level', 'INFO')).upper()
     config.setdefault('logging', {})['level'] = level if level in _LOG_LEVELS else 'INFO'
@@ -214,6 +242,36 @@ def _sanitize_config(config: Dict[str, Any]) -> Dict[str, Any]:
     export_dir = config.get('export', {}).get('directory', './output')
     if not isinstance(export_dir, str) or not export_dir.strip():
         config['export']['directory'] = './output'
+
+    # network.exclude_ips：必须是字符串列表；非法项在扫描器侧再逐条跳过，
+    # 这里只保证类型正确，避免 str 被逐字符迭代
+    network_cfg = config.setdefault('network', {})
+    exclude = network_cfg.get('exclude_ips')
+    if exclude is None:
+        network_cfg['exclude_ips'] = []
+    elif isinstance(exclude, str):
+        network_cfg['exclude_ips'] = [exclude]
+    elif not isinstance(exclude, (list, tuple)):
+        logger.warning(t("配置项 network.exclude_ips 类型非法，已清空",
+                         "Invalid type for network.exclude_ips, cleared"))
+        network_cfg['exclude_ips'] = []
+    else:
+        network_cfg['exclude_ips'] = [str(item) for item in exclude if item]
+
+    logging_cfg = config.setdefault('logging', {})
+    # max_size（MB）与 backup_count 此前无消费点：这里做范围校验后由
+    # src/utils/logger.py 的 configure_file_logging() 真正生效
+    for key, minimum, maximum, default in (
+        ('max_size', 1, 1024, 10),
+        ('backup_count', 0, 100, 5),
+    ):
+        try:
+            value = int(logging_cfg.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        clamped = max(minimum, min(maximum, value))
+        if clamped != logging_cfg.get(key):
+            logging_cfg[key] = clamped
 
     return config
 
