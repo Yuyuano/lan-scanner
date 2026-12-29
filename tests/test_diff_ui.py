@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """diff 导出（HTML / Markdown）与 TUI 状态列的回归测试
 
-覆盖 REVIEW.md P3-2 的第 4、5 项：``to_diff_html`` / ``to_diff_markdown``
+覆盖 docs/review-2026-12-29.md P3-2 的第 4、5 项：``to_diff_html`` / ``to_diff_markdown``
 以及 TUI 结果表的「状态」列与 `d` 键"只看变化"。
 """
 

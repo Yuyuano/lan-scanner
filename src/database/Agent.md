@@ -1,6 +1,7 @@
 # Database Module
 
-Two layers with very different status. Read this before touching anything here.
+One module, one job: scan history + diff on top of the standard-library `sqlite3`.
+Read this before touching anything here.
 
 ## `history.py` — scan history + diff (ACTIVE)
 
@@ -26,19 +27,19 @@ Used by the CLI (`--diff`, `--watch`) and the TUI (status column, `d` key).
   (`file:name_<uuid>?mode=memory&cache=shared`) so cases cannot see each
   other's rows.
 
-## `db_manager.py` / `models.py` — SQLAlchemy ORM (RESERVED, unused)
+## What was removed
 
-- **Not used by the CLI or TUI path.** Nothing imports them at runtime;
-  `import src.database` only exposes them lazily via `__getattr__`.
-- Do **not** delete the files — `AGENTS.md` forbids it and the ORM layer stays
-  as a migration target.
-- The packaged build **excludes** them (`--exclude-module sqlalchemy`,
-  `src.database.db_manager`, `src.database.models`), and
-  `tools/check_pyinstaller_hidden_imports.py` lists them in
-  `EXCLUDED_PREFIXES`. Adding one back means removing both entries.
-- If persistence is revived: fix the implicit-`Optional` parameters mypy
-  flags, point the SQLite URL at `paths.user_data_dir()`, and keep the CLI
-  path optional and failure-tolerant.
+The package used to carry a reserved SQLAlchemy ORM layer (`db_manager.py` +
+`models.py`, 664 lines). It never reached the CLI or TUI path, and
+`sqlalchemy` was no longer a project dependency — the modules could not even
+be imported in a clean install. Both files are **deleted**; `sqlalchemy` is
+gone from `requirements*.txt`, and `build.py` only keeps `--exclude-module
+sqlalchemy` as a belt-and-braces guard for build machines that happen to
+have it installed.
+
+**Do not reintroduce an ORM here.** Extend `history.py` instead: the store is
+write-once / read-a-few, and an ORM would add ~30MB to every packaged build
+for nothing.
 
 ## Related
 

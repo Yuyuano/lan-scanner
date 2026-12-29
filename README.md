@@ -97,7 +97,7 @@ git clone https://github.com/Yuyuano/lan-scanner.git
 cd lan-scanner
 
 # 2) Install dependencies
-#    TUI/CLI really need pyyaml + textual; sqlalchemy is only for the reserved database/ layer
+#    TUI/CLI need only pyyaml + textual — that is the entire runtime dependency set
 pip install -r requirements.txt
 
 # 3) Main entry: full-screen TUI
@@ -113,9 +113,6 @@ python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 python -m src.main --network 192.168.1.0/24 --lang en
 
-# 5) Legacy prompt-driven entry (source-run fallback)
-python tui.py          # TUI
-python -m src.main     # CLI
 ```
 
 TUI shortcuts: `Enter` ticks a subnet (additive, ☑/☐), `s` scans every ticked subnet in one merged
@@ -160,7 +157,6 @@ the environment variable or config value.
 ```
 lan-scanner/
 ├── tui.py                      # TUI entry / PyInstaller build target
-├── run.py                      # DEPRECATED legacy interactive entry
 ├── build.py                    # shared PyInstaller onedir payload (all platforms)
 ├── build_installer.py          # Windows installer + portable zip + checksums (Inno Setup)
 ├── build_linux.py              # Linux AppImage + tar.gz + checksums
@@ -189,7 +185,8 @@ lan-scanner/
 │   ├── utils/                  # logger / network / mac / config / export / i18n / paths (+ Agent.md)
 │   │   ├── i18n.py             # bilingual strings + system-language detection
 │   │   └── paths.py            # per-user data/config dirs for read-only bundles
-│   └── database/               # reserved SQLAlchemy persistence layer (+ Agent.md)
+│   ├── alert/                  # watch-mode change alerts: webhook / email (+ Agent.md)
+│   └── database/               # scan history + diff (stdlib sqlite3, + Agent.md)
 ├── tools/
 │   ├── audit_oui.py            # audit built-in OUI data against the IEEE registry
 │   ├── build_oui_corrections.py# regenerate the OUI correction table
@@ -344,7 +341,7 @@ guarantees:
 - logs from config loading, module imports, scan threads and modules imported at runtime never
   reach the terminal;
 - logs still show up in the TUI "📋 扫描日志 / Scan log" pane;
-- console logging for `python -m src.main` and `run.py` is unchanged.
+- console logging for `python -m src.main` is unchanged.
 
 See section 5 of [docs/architecture.md](docs/architecture.md).
 
@@ -393,11 +390,12 @@ With `--lang zh` the same run prints Chinese labels and Chinese device types.
 
 ### 🛠️ Roadmap
 
-- [ ] Device fingerprinting / improved OS detection
-- [ ] Scan history (wire up the reserved `src/database/`)
+- [x] OS detection guess (TTL + open ports + vendor → `os_guess`)
+- [x] Scan history + diff (SQLite, `--diff`)
+- [x] Watch-mode change alerts (webhook / email, `--watch`)
+- [ ] Device fingerprinting
 - [ ] Async port scanning (`asyncio`)
 - [ ] IPv6 scanning
-- [ ] Traffic monitoring & alerts
 
 ### 📄 License
 
@@ -501,7 +499,7 @@ AppImage 内置的桌面入口使用 `Terminal=true`，从文件管理器启动�
 git clone https://github.com/Yuyuano/lan-scanner.git
 cd lan-scanner
 
-# 2) 安装依赖（TUI/CLI 实际只需 pyyaml、textual；database 预留模块需要 sqlalchemy）
+# 2) 安装依赖（TUI/CLI 实际只需 pyyaml、textual，这就是全部运行时依赖）
 pip install -r requirements.txt
 
 # 3) 主入口：全屏 TUI
@@ -517,8 +515,6 @@ python -m src.main --network 10.3.0.0/16 --force
 python -m src.main --network 192.168.1.0/24 --output result.csv --format csv
 python -m src.main --network 192.168.1.0/24 --lang zh
 
-# 5) 旧版提示符交互（源码运行兜底）
-python run.py
 ```
 
 TUI 快捷键：`回车` 勾选网段（可累加多个，☑/☐ 标记）、`s` 把勾选的所有网段合并为
@@ -560,7 +556,6 @@ TUI 快捷键：`回车` 勾选网段（可累加多个，☑/☐ 标记）、`s
 ```
 lan-scanner/
 ├── tui.py                      # TUI 入口 / PyInstaller 打包入口
-├── run.py                      # 已弃用的旧版交互式入口
 ├── build.py                    # 一键打包（PyInstaller onedir，跨平台共用）
 ├── build_installer.py          # Windows 安装包 + 便携版 zip + 校验和（Inno Setup）
 ├── build_linux.py              # Linux AppImage + tar.gz + 校验和
@@ -589,7 +584,8 @@ lan-scanner/
 │   ├── utils/                  # logger / 网络 / MAC / 配置 / 导出 / i18n / 用户目录（+ Agent.md）
 │   │   ├── i18n.py             # 双语文案与系统语言识别
 │   │   └── paths.py            # 跨平台用户数据 / 配置目录（只读安装目录适配）
-│   └── database/               # 预留 SQLAlchemy 持久化层（+ Agent.md）
+│   ├── alert/                  # 守护模式告警：webhook / email（+ Agent.md）
+│   └── database/               # 扫描历史与 diff（标准库 sqlite3，+ Agent.md）
 ├── tools/
 │   ├── audit_oui.py            # 对照 IEEE 注册表审计内置 OUI
 │   ├── build_oui_corrections.py# 生成 OUI 修正表
@@ -739,7 +735,7 @@ Textual 使用终端交替屏幕缓冲区，任何直接写 `sys.stdout` 的日�
 
 - 配置加载、模块导入、扫描线程、运行期新导入模块的日志都不会写到终端；
 - 日志仍会进入 TUI 的「📋 扫描日志」面板；
-- `python -m src.main` / `run.py` 的控制台日志行为保持不变。
+- `python -m src.main` 的控制台日志行为保持不变。
 
 细节见 [docs/architecture.md](docs/architecture.md) 第 5 节。
 
@@ -788,11 +784,12 @@ python tools/build_oui_corrections.py --oui-csv oui.csv
 
 ### 🛠️ 后续计划
 
-- [ ] 设备指纹 / 操作系统识别增强
-- [ ] 历史记录（接入预留的 `src/database/`）
+- [x] 操作系统猜测（TTL + 开放端口 + 厂商 → `os_guess`）
+- [x] 扫描历史 + diff（SQLite，`--diff`）
+- [x] 守护模式变化告警（webhook / email，`--watch`）
+- [ ] 设备指纹识别
 - [ ] 端口扫描异步化（asyncio）
 - [ ] IPv6 扫描
-- [ ] 流量监控与告警
 
 ### 📄 许可证
 

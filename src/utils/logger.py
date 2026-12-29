@@ -3,7 +3,7 @@
 """日志工具
 
 所有命名 logger 的控制台 handler 共用同一个「可静音控制台流」：
-- CLI / run.py：控制台流直接写出到 sys.stdout，行为与以往一致；
+- CLI：控制台流直接写出到 sys.stdout，行为与以往一致；
 - TUI：进入 Textual 全屏界面前调用 :func:`set_console_enabled` 关闭闸门，
   控制台输出立即停止。因为 handler 共用同一个流对象，**之后新创建的
   logger 也会自动静音**，不会出现「TUI 运行期间新导入模块又把日志打回

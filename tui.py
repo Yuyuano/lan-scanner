@@ -13,7 +13,7 @@
     python tui.py                    # TUI
     python tui.py --network 10.0.0.0/24 --json
 
-命令行批量使用也可直接用 `python -m src.main`，旧的提示符交互保留在 run.py。
+命令行批量使用也可直接用 `python -m src.main`。
 界面语言在启动时自动识别系统语言，也可用 LAN_SCANNER_LANG / config.yaml 指定。
 """
 

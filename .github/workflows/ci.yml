@@ -35,7 +35,7 @@ jobs:
       - name: Ruff (syntax errors / undefined names / unused imports)
         # 全库只查致命错误；src/ 与入口脚本再加 pyflakes 全量 + import 排序。
         # E501（行宽）与 W29x（空白）属于历史噪声，暂不纳入，避免一次炸出上百条
-        # （REVIEW.md 风险提示 2）。
+        # （docs/review-2026-12-29.md 风险提示 2）。
         run: |
           python -m ruff check --isolated --select E9,F63,F7,F82 --output-format=github .
           python -m ruff check --isolated --select E9,F63,F7,F82,F,I --ignore F401 --output-format=github src tui.py
@@ -68,7 +68,7 @@ jobs:
       - name: Run tests
         run: python -m pytest tests -q
       - name: Run tests with coverage
-        # 本机基线 61%（333 用例），门槛取基线下 2-3 个百分点（REVIEW.md P0-9）。
+        # 本机基线 61%（333 用例），门槛取基线下 2-3 个百分点（docs/review-2026-12-29.md P0-9）。
         # 新增代码请自带用例；提高门槛时先跑一次取新基线。
         run: python -m pytest tests -q --cov=src --cov-report=term-missing --cov-fail-under=58
 
@@ -94,7 +94,7 @@ jobs:
       - name: Build installer + portable zip + checksums
         run: python build_installer.py --skip-build
       - name: Smoke test packaged exe
-        # 产物零冒烟测试是 REVIEW.md E7 的核心问题：hidden-import 漏一个
+        # 产物零冒烟测试是 docs/review-2026-12-29.md E7 的核心问题：hidden-import 漏一个
         # 只能在用户机崩。这里至少验证 CLI 出口能启动、版本正确、能出 JSON。
         shell: pwsh
         run: |

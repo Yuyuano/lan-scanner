@@ -13,15 +13,14 @@
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 source .venv/bin/activate      # Linux / macOS
-pip install -r requirements.txt          # 完整依赖（含历史可选项）
+pip install -r requirements.txt          # 运行时依赖（pyyaml + textual）
 # 或只装开发 / 测试 / 打包所需
 pip install -r requirements-dev.txt
 ```
 
-> `requirements.txt` 保留了历史可选的网络/数据库/可视化依赖；CLI 与 TUI
-> 实际只用 `pyyaml`、`textual`（以及预留 `database/` 模块所需的
-> `sqlalchemy`）。只做扫描/打包时安装 `requirements-dev.txt` 即可，CI 也是
-> 用这份精简依赖（避免在 CI 上源码编译 `netifaces` 等非必需包）。
+> 运行时依赖只有 `pyyaml`（配置解析）与 `textual`（TUI）两个：扫描历史走标准库
+> `sqlite3`，告警走标准库 `urllib` / `smtplib`，**不再有任何 ORM**。只做扫描/
+> 打包时安装 `requirements-dev.txt` 即可，CI 用的也是这份依赖。
 >
 > 若移动过 Python 安装位置导致 `.venv\Scripts\python.exe` 报
 > “No Python at ...”，修改 `.venv\pyvenv.cfg` 中的 `home` / `base-prefix`
@@ -103,7 +102,7 @@ def test_english_value():
 | 中文显示成 `????` 或方框 | Windows 控制台代码页不是 UTF-8：先执行 `chcp 65001`，或设置 `PYTHONUTF8=1` 后重跑；`build.py` 打包的 exe 已在启动时强制 stdout/stderr 为 UTF-8，源码运行时才需要手动处理 |
 | emoji / 中文让程序崩溃（`UnicodeEncodeError`） | 老的 GBK 控制台无法编码 emoji；用 `chcp 65001` 或改用 Windows Terminal，打包产物已内置 UTF-8 处理 |
 | 设置了 `language: en` 但界面仍是中文 | 检查是否存在 `LAN_SCANNER_LANG`（优先级更高）；该变量在 TUI 启动时读取，修改后需**重启**程序；确认改的是项目根目录下的 `config/config.yaml` |
-| `--lang en` 不生效 | 环境变量优先；确认参数位于 `python -m src.main` 之后；`run.py` / TUI 不解析 `--lang`，用环境变量或配置项切换 |
+| `--lang en` 不生效 | 环境变量优先；确认参数位于 `python -m src.main` 之后；TUI 不解析 `--lang`，用环境变量或配置项切换 |
 | 数据值仍是中文（设备类型 / 厂商） | 这是有意设计：数据层保持稳定中文值，展示与导出经 `localize_value()` 转换；若某值未翻译，在 `src/utils/i18n.py` 的 `_VALUE_TRANSLATIONS` 中补充映射 |
 | 测试断言中英混杂 | 用例未固定语言；参考 3.2 使用 `set_language()` / `reset_language()`，或依赖 `conftest.py` 的 zh 默认值 |
 

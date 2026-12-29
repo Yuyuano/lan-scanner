@@ -176,17 +176,3 @@ class ARPScanner:
                            "No permission to refresh the system ARP cache; "
                            "cleared in-process cache only"))
         return refreshed
-
-    def get_arp_stats(self) -> Dict[str, int]:
-        """
-        获取ARP统计信息
-
-        Returns:
-            Dict: 统计信息
-        """
-        arp_entries = self.get_arp_table()
-
-        return {
-            'total': len(arp_entries),
-            'unique_macs': len({entry['mac'] for entry in arp_entries}),
-        }

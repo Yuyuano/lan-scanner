@@ -1,12 +1,14 @@
 """
 数据库模块
 
-- :mod:`~src.database.history`：扫描历史与 diff（**标准库 sqlite3**，主流程使用）；
-- :mod:`~src.database.db_manager` / :mod:`~src.database.models`：预留的
-  SQLAlchemy ORM 层，CLI 与 TUI 主流程**不**依赖它们。
+- :mod:`~src.database.history`：扫描历史与 diff（**标准库 sqlite3**，主流程使用）。
 
-ORM 层按需惰性导入：``import src.database`` 不应把 SQLAlchemy 拉进进程
-（否则每个只用扫描历史的调用方都要背上这份重依赖，打包体积也会变大）。
+历史版本曾在这里预留一套 SQLAlchemy ORM 层（``db_manager`` / ``models``）。它从未接入
+主流程，SQLAlchemy 也早已不是项目依赖，因此整套 ORM 层已随仓库清理一并移除。
+扫描历史一律走标准库 ``sqlite3``：写入一次、读取少量，引入 ORM 只会让每个
+打包产物白白多背约 30MB 依赖。
+
+新增持久化能力时，请直接扩展 :mod:`~src.database.history`，不要另起一套 ORM。
 """
 
 from .history import (
@@ -23,35 +25,4 @@ __all__ = [
     "diff_snapshots",
     "devices_to_snapshots",
     "is_empty_diff",
-    "DatabaseManager",
-    "Device",
-    "ScanResult",
-    "ScanHistory",
 ]
-
-
-def __getattr__(name: str):
-    """
-    惰性暴露预留的 ORM 层符号
-
-    只有真正访问 ``src.database.DatabaseManager`` 等名字时才导入 SQLAlchemy，
-    保持 ``import src.database`` 的轻量语义。
-
-    Args:
-        name: 被访问的属性名
-
-    Returns:
-        object: 对应的 ORM 符号
-
-    Raises:
-        AttributeError: 名字不属于本模块
-    """
-    if name == 'DatabaseManager':
-        from .db_manager import DatabaseManager
-
-        return DatabaseManager
-    if name in ('Device', 'ScanResult', 'ScanHistory'):
-        from . import models
-
-        return getattr(models, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

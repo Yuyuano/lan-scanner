@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """banner 抓取与 os_guess 的回归测试
 
-覆盖 REVIEW.md 第 2.6/2.2 节：
+覆盖 docs/review-2026-12-29.md 第 2.6/2.2 节：
 - `PortScanner.banner_grab()` 必须校验 IP/端口、只对 HTTP 类端口发探测、
   截断并清洗远端可控内容（A9）；
 - `advanced.banner_grab` / `advanced.os_detection` / `advanced.use_arp`

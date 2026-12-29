@@ -306,7 +306,7 @@ class MacAnalyzer:
         外部库（``config/mac_vendor.db``）是用户自定义数据，可能包含内置表里
         没有的中文厂商名。英文模式下这类名字无法被 ``localize_value`` 翻译，
         会原样漏出，因此在首次出现时记录一条调试日志，方便排查"英文界面里
-        混入中文"的反馈（REVIEW.md I6）。
+        混入中文"的反馈（docs/review-2026-12-29.md I6）。
 
         Args:
             prefix: aa:bb:cc 形式前缀

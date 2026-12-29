@@ -3,7 +3,7 @@
 """Windows 原生 ICMP（``IcmpSendEcho``）路径的回归测试
 
 `tests/test_scanner.py` 用一个 autouse fixture 把 ``_ICMP_API`` 恒置为 ``None``，
-因此**主力路径（Windows 原生 ICMP）此前零覆盖**（REVIEW.md T2）。本文件直接
+因此**主力路径（Windows 原生 ICMP）此前零覆盖**（docs/review-2026-12-29.md T2）。本文件直接
 对 ``_icmp_ping_windows()`` 注入假的 API 三元组，不依赖真实网卡与权限。
 
 同时覆盖两条回退分支：

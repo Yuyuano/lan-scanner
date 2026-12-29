@@ -1,8 +1,7 @@
 # LAN Scanner - 开发 / CI 依赖
 #
 # 运行时只需 pyyaml + textual（扫描历史走标准库 sqlite3，告警走标准库
-# urllib / smtplib）。SQLAlchemy 属于 src/database/ 的预留 ORM 层，主流程
-# 不用、打包也已排除，因此不再列为运行依赖。
+# urllib / smtplib）。仓库内不再保留任何 ORM 层，因此没有任何 ORM 依赖。
 
 pyyaml>=6.0.0               # YAML 配置
 textual>=1.0.0              # TUI 框架

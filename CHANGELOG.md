@@ -1,8 +1,55 @@
 # CHANGELOG
 
+## Unreleased — 仓库卫生清理与架构梳理
+
+本批不引入新功能，只做仓库卫生、文档订正与死代码移除。**版本号尚未变更**；
+发布前需按 AGENTS.md 的约定同步 `src/__init__.py` 的 `__version__` 与 `vX.Y.Z` 标签。
+
+### 移除
+
+- **删除 `run.py`（468 行）**：v1.3.0 已标记弃用并承诺"下个版本移除"，本次兑现。
+  它是第三份重复实现（`print_results` / `describe_network` / `is_large_network`），
+  不读 `config.yaml`、不支持 `--lang`、缺 Markdown 导出，还越界访问了
+  `NetworkScanner._display_width` 这一私有成员。入口收敛为 `tui.py` 与 `src/main.py`。
+- **删除预留的 SQLAlchemy ORM 层**：`src/database/db_manager.py` + `models.py`（664 行）。
+  它从未接入主流程，`sqlalchemy` 也早已不在 `requirements*.txt` 里——干净环境下
+  这两个模块根本无法 import。`src/database/` 现在只剩 `history.py`（标准库 `sqlite3`）。
+- **删除 `ARPScanner.get_arp_stats()`**（零调用；v1.3.0 的条目已宣称删除）。
+
+### 变更
+
+- `src/main.py` 改用相对导入（`from .database.history import ...`）——此前 6 处绝对导入
+  违反 AGENTS.md "src/ 内用相对导入" 的约定。
+- `build.py` 去掉 `src.database.db_manager` / `src.database.models` 两条
+  `--exclude-module`；`sqlalchemy` / `alembic` 保留为防呆排除。
+- `tools/check_pyinstaller_hidden_imports.py` 移除 `EXCLUDED_PREFIXES` 排除清单
+  （已无需要排除的 `src.*` 模块）。
+
+### 文档
+
+- **`REVIEW.md` → `docs/review-2026-12-29.md`**：该审计计划已由 v1.3.0 全部落地，
+  归档为历史记录并补上落地对照表；代码、测试、CI 中的 14 处引用同步更新。
+- **`docs/architecture.md` 订正**：补上此前遗漏的 `src/alert/`、`src/utils/paths.py`、
+  `src/database/history.py`；修正"database 是未使用的 SQLAlchemy 预留层"这一错误描述；
+  补齐历史 / diff / 告警三条支线的数据流与覆盖率门槛。
+- **新增 `docs/architecture-review.md`**：分层、依赖关系、耦合热点与分级问题清单。
+- `README.md`（中英双语）、`docs/development.md`、`AGENTS.md`、`src/database/Agent.md`、
+  `src/scanner/Agent.md`、`src/utils/logger.py` 注释同步订正。
+
+### 工作区清理
+
+- 删除 `build/`（43M）、`dist/`（140M，含 v1.1.1 旧产物）、各处 `__pycache__`、
+  `.mypy_cache/` / `.pytest_cache/` / `.ruff_cache/`、`.coverage`、`output/` 旧导出，
+  约释放 183M。以上均未被 Git 跟踪：当前版本产物可由 `python build.py` 重建；
+  被删的 v1.1.1 便携版与安装包在 GitHub Release `v1.1.1` 上仍有备份，
+  也可从 `git tag v1.1.1` 还原源码重新打包。
+- **新增 `.gitattributes`**：显式锁定行尾约定（`* text=auto`，二进制资源标 `binary`）。
+  此前工作区行尾混杂（58 个 CRLF / 31 个 LF），现已统一为 CRLF 检出约定；
+  Git 侧仍以 LF 存储，不产生任何 diff 噪音。
+
 ## v1.3.0 — 2026-12-29 — 可取消扫描、CLI 契约、扫描历史与告警
 
-本版按 `REVIEW.md` 的 P0 → P1 → P3-1 → P2-1 → P3-2 → P3-3 → P2-2 顺序落地。
+本版按 `docs/review-2026-12-29.md` 的 P0 → P1 → P3-1 → P2-1 → P3-2 → P3-3 → P2-2 顺序落地。
 
 ### 新增
 

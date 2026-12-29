@@ -5,7 +5,7 @@
 四个 build*.py 与工具脚本此前各自复制了 ``_force_utf8_console``（4 份）、
 ``write_checksums``（3 份且实现不一致）、``read_version``（3 份）、
 ``ensure_payload`` / ``detect_arch``（各 2 份）。实现漂移的直接后果是：
-Linux/macOS 的 checksum 一次性把整个 AppImage 读进内存（REVIEW.md E10）。
+Linux/macOS 的 checksum 一次性把整个 AppImage 读进内存（docs/review-2026-12-29.md E10）。
 
 本模块把这些函数收拢到一处，保持行为一致：
 

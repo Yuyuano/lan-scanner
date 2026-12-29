@@ -5,11 +5,10 @@
 设计要点：
 
 - **只用标准库 ``sqlite3``**：扫描历史是"写入一次、读取少量"的简单结构，
-  没必要为此引入 ORM。``src/database/``（SQLAlchemy）作为预留层保留，但
-  主流程不依赖它，打包体积也不会因此变大。
+  没必要为此引入 ORM。仓库里也不保留任何 ORM 层。
 - **路径必须可写**：打包后的 Linux AppImage / macOS ``.app`` 安装目录只读，
   因此默认库文件落在 :func:`src.utils.paths.user_data_dir` 下，而不是
-  ``./data/lan_scanner.db``（旧 ``db_manager`` 的默认值在只读安装目录里会静默失败）。
+  ``./data/lan_scanner.db``（这个旧默认值在只读安装目录里会静默失败）。
 - **一次扫描 = 一个 run**：``scan_run`` 记录元信息，``device_observation``
   记录该轮每台设备快照，diff 直接在两个 run 之间做集合比较。
 

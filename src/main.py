@@ -17,17 +17,17 @@ from typing import Dict, List, Optional
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from src import __version__
-from src.database.history import (
+from . import __version__
+from .database.history import (
     ScanHistoryStore,
     devices_to_snapshots,
     diff_snapshots,
 )
-from src.scanner import NetworkScanner
-from src.utils import load_config, setup_logger
-from src.utils.i18n import configure_language, localize_value, t
-from src.utils.network import parse_networks, parse_port_spec
-from src.utils.paths import user_data_dir
+from .scanner import NetworkScanner
+from .utils import load_config, setup_logger
+from .utils.i18n import configure_language, localize_value, t
+from .utils.network import parse_networks, parse_port_spec
+from .utils.paths import user_data_dir
 
 logger = setup_logger(__name__)
 

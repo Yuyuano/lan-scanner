@@ -71,7 +71,7 @@ Every batch entry point takes an optional `cancel_event: threading.Event`:
 
 ## Large networks
 
-`parse_network()` rejects >4096 hosts by default; `allow_large=True` / `force=True` lifts the cap to `MAX_FORCE_HOSTS` (/16, 65536 addresses). Force entry points: CLI `--force`, `scan_network(force=True)`, `scan_networks(force_networks=[...])`, `scan_all_networks(force_networks=[...])`, the TUI multi-subnet picker (per-subnet “Force” switch), `run.py` prompt. Never bypass `parse_network()`.
+`parse_network()` rejects >4096 hosts by default; `allow_large=True` / `force=True` lifts the cap to `MAX_FORCE_HOSTS` (/16, 65536 addresses). Force entry points: CLI `--force`, `scan_network(force=True)`, `scan_networks(force_networks=[...])`, `scan_all_networks(force_networks=[...])`, the TUI multi-subnet picker (per-subnet “Force” switch). Never bypass `parse_network()`.
 
 Multi-subnet runs are additionally bounded by `MAX_NETWORKS_PER_SCAN` (segment count) and
 `MAX_TOTAL_HOSTS_PER_SCAN` (merged address count) — checked in `_plan_networks()` before any packet leaves.

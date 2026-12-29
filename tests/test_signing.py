@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """打包链路的签名 / 供应链校验回归测试
 
-覆盖 REVIEW.md：
+覆盖 docs/review-2026-12-29.md：
 - **E4**：appimagetool 下载必须校验哈希，且先落临时文件、校验通过才改名 + 加执行位；
 - **E5**：Windows 安装包支持 ``signtool`` 正式签名；macOS 用 hardened runtime
   取代已废弃的 ``--deep``。

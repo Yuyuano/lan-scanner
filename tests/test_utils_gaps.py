@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""补齐 REVIEW.md T4 列出的测试空白
+"""补齐 docs/review-2026-12-29.md T4 列出的测试空白
 
 覆盖：``export.to_json``、``config`` 的容错/夹取/合并、``paths`` 的 Windows
 分支、``_decode_output`` 的 GBK 回退、``get_arp_table`` 的回退链。

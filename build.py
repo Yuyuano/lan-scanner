@@ -87,19 +87,17 @@ PYINSTALLER_ARGS = [
     "--hidden-import", "src.utils.i18n",
     "--hidden-import", "src.utils.paths",
     "--hidden-import", "src.database",
-    # 扫描历史 / diff 只用标准库 sqlite3（不进 SQLAlchemy 的 30MB）
+    # 扫描历史 / diff 只用标准库 sqlite3（无 ORM 依赖）
     "--hidden-import", "src.database.history",
     "--hidden-import", "src.tui",
     "--hidden-import", "src.tui.app",
     "--hidden-import", "src.tui.worker",
     "--hidden-import", "src.tui.log_bridge",
 
-    # 预留的 SQLAlchemy ORM 层（src/database/db_manager.py、models.py）不在
-    # 主流程中；把它们排除掉，否则每个平台要多背约 30MB 依赖。
+    # SQLAlchemy / Alembic 早已不是项目依赖（扫描历史走标准库 sqlite3）；
+    # 显式排除，避免打包机恰好装了同名包时被意外收集进来。
     "--exclude-module", "sqlalchemy",
     "--exclude-module", "alembic",
-    "--exclude-module", "src.database.db_manager",
-    "--exclude-module", "src.database.models",
 
     # 排除的模块（减小体积）
     "--exclude-module", "matplotlib",

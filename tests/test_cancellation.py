@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """扫描取消机制回归测试
 
-覆盖 REVIEW.md 的 P1 验收项：
+覆盖 docs/review-2026-12-29.md 的 P1 验收项：
 
 - ``cancel_event`` 置位后 Ping / 端口扫描在 0.5s 内返回；
 - 取消后不残留非守护线程（线程池用 ``shutdown(wait=False)``）；

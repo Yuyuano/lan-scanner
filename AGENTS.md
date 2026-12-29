@@ -1,6 +1,6 @@
 # Project Overview
 
-LAN Scanner is a Python 3.12 LAN discovery tool (Textual TUI + argparse CLI) that discovers hosts, resolves MAC vendors/device types, scans common TCP ports and exports CSV/JSON/HTML/Markdown. Stack: Python 3.12, Textual, PyYAML, SQLAlchemy (reserved), packaged with PyInstaller for Windows (Inno Setup), Linux (AppImage/tar.gz) and macOS (`.app`). Entry points: `tui.py` (packaged TUI), `src/main.py` (CLI), `run.py` (legacy prompts); version source: `src/__init__.py`.
+LAN Scanner is a Python 3.12 LAN discovery tool (Textual TUI + argparse CLI) that discovers hosts, resolves MAC vendors/device types, scans common TCP ports and exports CSV/JSON/HTML/Markdown. Stack: Python 3.12, Textual, PyYAML, standard-library `sqlite3` (scan history) — no ORM, packaged with PyInstaller for Windows (Inno Setup), Linux (AppImage/tar.gz) and macOS (`.app`). Entry points: `tui.py` (packaged TUI + CLI dispatcher) and `src/main.py` (CLI); version source: `src/__init__.py`.
 
 ## Essential Commands
 
@@ -52,7 +52,7 @@ Newer suites: `tests/test_cancellation.py`, `tests/test_tui_cancel.py`, `tests/t
 - **Packaging/version:** `src/__init__.py:__version__` is the only version source; the `vX.Y.Z` tag must match it; keep `build.py` hidden imports in sync; never hand-edit the version in the Inno Setup script.
 - **Generated files:** do not hand-edit `src/analyzer/oui_corrections.py`, `lan-scanner.spec`, or the generated PNG/ICNS icons; regenerate them with `tools/build_oui_corrections.py`, `build.py`, and `tools/make_icons.py`.
 - **Doc routing:** `AGENTS.md` is the agent entry point and must stay **≤200 lines**. Put module details in the nearest `src/*/Agent.md` and cross-cutting guides in `docs/agent-guides/`; update `Context Routing` whenever docs are added or moved. Do not duplicate long explanations here.
-- **Do not delete** `src/database/`; do not import removed `src/api/` or `src/web/` modules.
+- **Do not delete** `src/database/history.py` (scan history + diff, stdlib `sqlite3`), and do not reintroduce an ORM there; do not import removed `src/api/` or `src/web/` modules.
 
 ## Context Routing
 
@@ -67,4 +67,6 @@ Newer suites: `tests/test_cancellation.py`, `tests/test_tui_cancel.py`, `tests/t
 - Test layout and conventions → `docs/agent-guides/testing.md`
 - Lint / type-check gates, CI and release workflow → `docs/agent-guides/ci-release.md`
 - Architecture design → `docs/architecture.md`
+- Architecture review, layering, coupling hotspots → `docs/architecture-review.md`
+- Historical audit (2026-12-29) → `docs/review-2026-12-29.md`
 - Setup, build details, troubleshooting → `docs/development.md`

@@ -1,23 +1,32 @@
 # 架构说明
 
 本文描述 LAN Scanner 当前的实际结构。约定入口见 `AGENTS.md`，各模块细则见对应的
-`Agent.md` 与 `docs/agent-guides/`。
+`Agent.md` 与 `docs/agent-guides/`；分层评估、耦合热点与后续建议见
+[`docs/architecture-review.md`](architecture-review.md)。
 
 ## 1. 入口
 
 | 入口 | 用途 |
 |------|------|
-| `tui.py` | 主入口：Textual 全屏 TUI，同时也是 PyInstaller 打包入口 |
-| `src/main.py` | 脚本 / 自动化入口：argparse 命令行，无交互提示 |
-| `run.py` | 旧版交互式提示入口，保留作为源码运行兜底 |
+| `tui.py` | 统一入口：按 argv 分发到 TUI（Textual 全屏）或 CLI（`src.main`）；同时是 PyInstaller 打包入口 |
+| `src/main.py` | 纯命令行入口：argparse，无交互提示；被 `tui.py` 与 `python -m src.main` 复用 |
 
-三个入口共享 `src/` 下的扫描、分析、导出与配置模块，不做逻辑复制。
+两个入口共享 `src/` 下的扫描、分析、导出、历史与告警模块，不做逻辑复制。
+历史版本的 `run.py` 交互式提示入口（第三份重复实现）已在仓库清理中移除。
+
+`src/main.py` 的退出码语义：`0` 扫描完成且发现设备 / `1` 扫描完成但无设备 /
+`2` 参数错误 / `3` 运行期错误。
+
+CLI 参数一览：`--network/-n`、`--ports/-p`、`--workers/-w`、`--timeout/-t`、
+`--output/-o`、`--format/-f`、`--json`、`--ndjson`、`--version`、`--verbose/-v`、
+`--config/-c`、`--lang`、`--force`、`--no-ports`、`--no-hostname`、`--no-history`、
+`--diff [last|scan_id]`、`--watch <秒>`、`--once`、`--allow-http`。
 
 ## 2. 模块划分
 
 ```
 src/
-├── main.py                 # CLI 参数解析、流程编排、结果输出
+├── main.py                 # CLI 参数解析、流程编排、结果输出、历史与 diff
 ├── tui/
 │   ├── app.py              # Textual App：布局、弹窗、快捷键、结果表、导出
 │   ├── worker.py           # 后台线程编排：环境信息、扫描、阶段文案
@@ -33,15 +42,33 @@ src/
 │   ├── oui_corrections.py  # IEEE 核验后的修正表（自动生成，勿手改）
 │   ├── device_analyzer.py  # 厂商 / IP / MAC → 设备类型
 │   └── os_detector.py      # TTL + 端口 + 厂商推断操作系统
+├── alert/
+│   └── notifier.py         # 守护模式告警：webhook（urllib）+ email（smtplib）
 ├── utils/
-│   ├── logger.py           # 命名 logger + 可全局静音的控制台流
-│   ├── network.py          # IP 校验、网段解析、ARP、主机名解析、子进程封装
-│   ├── mac.py             # MAC 规范化 / OUI 工具（唯一实现）
+│   ├── logger.py           # 命名 logger + 可全局静音的控制台流 + 轮转文件日志
+│   ├── network.py          # IP 校验、网段/端口解析、ARP、主机名解析、子进程封装
+│   ├── mac.py              # MAC 规范化 / OUI 工具（唯一实现）
 │   ├── config.py           # YAML 配置：深合并默认值 + 范围校验
 │   ├── i18n.py             # 中英双语：系统语言识别、t(zh, en) 成对文案、数据值本地化
-│   └── export.py           # CSV / JSON / HTML / Markdown 导出（含注入防护）
-└── database/               # 预留持久化层（SQLAlchemy），当前 CLI/TUI 均未使用
+│   ├── export.py           # CSV / JSON / HTML / Markdown 导出（含注入防护）+ diff 导出
+│   └── paths.py            # 只读安装目录下的用户数据 / 配置目录
+└── database/
+    └── history.py          # 扫描历史与 diff（标准库 sqlite3；主流程使用）
 ```
+
+依赖方向单一，无环、无反向引用：
+
+```
+tui.py ─► src.main ─► src.scanner ─► src.analyzer ─► src.utils
+   │           │            │              │
+   │           ├──► src.database.history     └► src.utils.export
+   │           └──► src.alert.notifier
+   └──► src.tui.app ─► src.tui.worker ─► src.scanner
+                └──► src.tui.log_bridge ─► src.utils.logger
+```
+
+`utils` 不依赖 `scanner` / `tui`；`analyzer` 不做 IO；`database` 与 `alert` 只被
+`main` / `tui` 调用，不反向依赖任何上层。
 
 ## 3. 扫描数据流
 
@@ -71,13 +98,44 @@ NetworkScanner.scan_networks([网段...], on_progress)   # scan_network() 是其
 
 **大网段**：默认单网段上限 4096 主机；显式强制扫描可放宽到 `/16`（`MAX_FORCE_HOSTS`）。入口：CLI `--force`、`scan_network(force=True)`、`scan_networks(force_networks=[...])`、TUI 多网段选择器（每段独立「强制」开关）。
 
+**取消**：所有批量入口接受可选 `cancel_event: threading.Event`；线程池不使用
+`with ThreadPoolExecutor(...)`（其退出等价 `shutdown(wait=True)`），改为显式
+`try/finally: shutdown(wait=False, cancel_futures=True)`。取消返回**部分结果**而非空列表。
+
+### 3.1 扫描历史与 diff
+
+一次扫描 = 一个 run：`scan_run` 记录元信息，`device_observation` 记录该轮每台设备快照；
+diff 直接在两个 run 之间做集合比较。落库由 `main.maybe_record_history()` 与
+`tui.app._record_history()` 触发，**任何数据库错误都只记日志**，不影响扫描结果呈现。
+
+- CLI：`--diff [last|scan_id]` 输出新增 / 下线 / 端口变化，`--json` 下带 `diff` 字段；
+  `--no-history` 关闭落库。
+- TUI：结果表多一列「状态」，`d` 键切换「只看变化」。
+- 设备身份**以 MAC 优先、IP 兜底**：DHCP 换 IP 不会被误判成「下线 + 新上线」。
+- 库文件默认落在 `paths.user_data_dir()/lan_scanner.db`——AppImage 挂载点与 macOS `.app`
+  安装目录只读，不能写 `./data/...`。
+
+### 3.2 守护模式与告警
+
+`--watch <间隔>` 循环扫描：每轮与上一轮历史做 diff，把 diff 的 `new` / `offline` /
+`changed` 映射为 `new_device` / `device_offline` / `device_online` 事件，交给
+`src/alert/notifier.py` 发 webhook 或邮件；`--once` 只跑一轮（cron / 冒烟测试）。
+
+- webhook **强制 https**（仅 `--allow-http` 放行本地调试），TLS 校验不可关闭，
+  日志对 URL 做脱敏（query 与 userinfo 常常带 token）。
+- 告警配置非法在构造期直接报错（退出码 `2`），不静默跳过。
+
 ## 4. TUI 线程模型
 
 - 扫描与环境收集全部在 Textual thread worker 中执行，不阻塞 UI。
-- 扫描线程更新界面的唯一通道是 `App.call_from_thread`。
+- 扫描线程更新界面的唯一通道是 `App.call_from_thread`；进度投递改用 `post_message`，
+  避免 UI 渲染把扫描线程串行化。
 - 日志通过 `src/tui/log_bridge.py` 的 `TUILogHandler` 投递到 RichLog；
   `src.*` logger 的 `propagate=False`，因此桥接 handler 必须挂到这些 logger 上，
   且每次扫描开始前会 `ensure_tui_log_handler()` 补齐运行期新出现的 logger。
+
+TUI 快捷键：`s` 扫描勾选网段 / `a` 多网段选择器 / `e` 导出 / `f` 过滤 /
+`d` 只看变化 / `x` 停止扫描 / `q` 退出。
 
 ## 5. TUI 控制台日志隔离（重点）
 
@@ -94,6 +152,7 @@ Textual 使用终端交替屏幕缓冲区。任何直接写 `sys.stdout` 的内�
    logger 的 WARNING/ERROR 写 stderr 污染界面；退出时按引用计数恢复。
 
 日志本身仍会进入 TUI 的「📋 扫描日志」面板，不会因静音而丢失。
+文件日志走 `RotatingFileHandler`，由 `logging.max_size` / `backup_count` 控制。
 
 ## 6. 配置
 
@@ -101,6 +160,9 @@ Textual 使用终端交替屏幕缓冲区。任何直接写 `sys.stdout` 的内�
 校验线程数 / 超时 / 日志级别 / 导出目录。TUI 直接用该配置构造 `NetworkScanner`
 （界面开关可覆盖端口扫描与主机名解析）。顶层 `language`（`auto` / `zh` / `en`）
 在启动时交给 `configure_language()` 解析，见第 7 节。
+
+`database` 段（SQLite 路径）与 `alert` 段（webhook / email）分别供 3.1 与 3.2 使用。
+**每个键都必须有真实消费点**——「调了没反应」是 bug，不是可选项。
 
 ## 7. 国际化（i18n）
 
@@ -114,8 +176,9 @@ Textual 使用终端交替屏幕缓冲区。任何直接写 `sys.stdout` 的内�
 2. 显式传入的配置值：`config/config.yaml` 顶层 `language`（`auto` 表示跟随系统），
    或 CLI `python -m src.main --lang en`；
 3. 操作系统界面语言：
-   - Windows：`ctypes.windll.kernel32.GetUserDefaultUILanguage()`，主语言 ID
-     `0x04` 判为中文，其余为英文；
+   - Windows：先读 `LC_ALL` / `LC_MESSAGES` / `LANG` / `LANGUAGE`，
+     再退回 `ctypes.windll.kernel32.GetUserDefaultUILanguage()`（主语言 ID
+     `0x04` 判为中文，其余为英文）；
    - Linux / macOS：依次读取 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG`，
      再兜底 `locale.getlocale()`；
 4. 无法识别时默认英文（`DEFAULT_LANGUAGE`）。
@@ -183,15 +246,16 @@ row = {'vendor': localize_value(device['vendor']),
    - `python build_installer.py`（Windows）：调用 Inno Setup 编译
      `installer/lan-scanner.iss`，输出 `dist/installer/LAN-Scanner-<version>-Setup.exe`，
      并生成便携版 zip 与 `SHA256SUMS.txt`。安装脚本默认当前用户安装（可选所有用户），
-     中英双语向导，安装目录含 README / LICENSE，`output\` 授予普通用户写权限。
+     中英双语向导，安装目录含 README / LICENSE。导出目录落在用户数据目录，
+     不再给安装目录下的 `output\` 授全用户写权限。
    - `python build_linux.py`：生成 AppDir（`AppRun` + `.desktop`（`Terminal=true`）+
      PNG 图标），调用 `appimagetool --appimage-extract-and-run` 输出 AppImage；同时生成
      `dist/LAN-Scanner-<version>-linux-<arch>.tar.gz` 与
      `SHA256SUMS-linux-<arch>.txt`。
    - `python build_macos.py`：把 onedir 载荷放入 `LAN Scanner.app/Contents/Resources/`，
      写入 `Info.plist`、`Contents/MacOS` 启动器（Finder 双击时打开 Terminal）与
-     `launch.command`，默认 ad-hoc 签名，并用 `ditto` 生成 zip 与
-     `SHA256SUMS-macos-<arch>.txt`。
+     `launch.command`，按 `MACOS_SIGN_IDENTITY` 做 hardened runtime 签名（未设置则 ad-hoc），
+     并用 `ditto` 生成 zip 与 `SHA256SUMS-macos-<arch>.txt`。
 
 Linux AppImage 与 macOS `.app` 的安装目录只读：`src/utils/paths.py` 提供
 `user_data_dir()` / `user_config_dir()` / `writable_base_dir()`，TUI 的默认导出目录与
@@ -199,12 +263,13 @@ Linux AppImage 与 macOS `.app` 的安装目录只读：`src/utils/paths.py` 提
 `~/Library/Application Support/LAN Scanner/`。
 
 新增 `src/` 子模块时需同步 `build.py` 的 `--hidden-import` 列表；CI 通过
-`tools/check_pyinstaller_hidden_imports.py` 强制检查。`.github/workflows/ci.yml`
-在 Windows / Linux / macOS 三平台跑测试与非 PR 打包，`release.yml` 在 `v*` 标签时
-校验版本、并行构建全平台产物并创建 GitHub Release。
+`tools/check_pyinstaller_hidden_imports.py` 强制检查（`src/` 下的模块必须列全）。
+`.github/workflows/ci.yml` 在 Windows / Linux / macOS 三平台跑测试与非 PR 打包，
+`release.yml` 在 `v*` 标签时校验版本、并行构建全平台产物并创建 GitHub Release。
 
 ## 9. 测试
 
 `pytest tests -q`。`tests/conftest.py` 将项目根加入 `sys.path`，全部按
 `src.xxx` 导入。TUI 测试使用 Textual `run_test()` 无头驱动；未安装
-`textual` 时相关测试自动跳过。
+`textual` 时相关测试自动跳过。CI 额外跑覆盖率，门槛 `--cov-fail-under=58`
+（基线 61%）。

@@ -28,15 +28,6 @@ from src.utils.i18n import configure_language, t  # noqa: E402
 BUILD_SCRIPT = ROOT / "build.py"
 SRC_DIR = ROOT / "src"
 
-# 明确不进入打包产物的模块：它们在源码里存在，但通过 --exclude-module 排除，
-# 因此不应要求出现在 --hidden-import 中。
-# 目前只有预留的 SQLAlchemy ORM 层（主流程用 src/database/history.py）。
-EXCLUDED_PREFIXES = (
-    "src.database.db_manager",
-    "src.database.models",
-)
-
-
 def _force_utf8_console() -> None:
     """让 Windows 中文控制台（GBK）也能输出 emoji 与中文提示"""
     for stream in (sys.stdout, sys.stderr):
@@ -116,12 +107,10 @@ def main() -> int:
         return 1
 
     modules = discover_project_modules()
-    # src 包本身由导入关系自动收集，不需要显式列在 --hidden-import 中；
-    # EXCLUDED_PREFIXES 内的模块由 --exclude-module 排除，同样不要求列出
+    # src 包本身由导入关系自动收集，不需要显式列在 --hidden-import 中
     missing = sorted(
         name for name in modules
         if name != "src"
-        and not name.startswith(EXCLUDED_PREFIXES)
         and name not in hidden
     )
     stale = sorted(
