@@ -1,0 +1,61 @@
+name: Diag macOS
+
+# 临时诊断：确认 macOS runner 上 127.0.0.2 的存活探测行为。
+# 取到事实后本文件会被删除。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install runtime deps
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Probe raw ping behaviour
+        run: |
+          echo '=== /sbin/ping perms ==='
+          ls -l /sbin/ping || true
+          echo '=== ping 127.0.0.1 ==='
+          /sbin/ping -n -c 1 -W 1000 127.0.0.1 ; echo "rc=$?"
+          echo '=== ping 127.0.0.2 ==='
+          /sbin/ping -n -c 1 -W 1000 127.0.0.2 ; echo "rc=$?"
+          echo '=== ping 127.0.0.2 verbose stderr ==='
+          /sbin/ping -n -c 1 -W 1000 127.0.0.2 2>&1 | head -20 ; echo "rc=${PIPESTATUS[0]}"
+          echo '=== ifconfig lo0 ==='
+          ifconfig lo0 || true
+          echo '=== ping without -W ==='
+          /sbin/ping -n -c 1 127.0.0.2 ; echo "rc=$?"
+          echo '=== ping -t 2 (macOS timeout sec) ==='
+          /sbin/ping -n -c 1 -t 2 127.0.0.2 ; echo "rc=$?"
+      - name: Probe project CLI
+        run: |
+          echo '=== ndjson ==='
+          python -m src.main --network 127.0.0.0/30 --no-ports --ndjson --no-history ; echo "rc=$?"
+          echo '=== json ==='
+          python -m src.main --network 127.0.0.0/30 --no-ports --json --no-history ; echo "rc=$?"
+          echo '=== verbose debug ping path ==='
+          python -m src.main --network 127.0.0.0/30 --no-ports --json --no-history --verbose 2>&1 | tail -40 ; echo "rc=${PIPESTATUS[0]}"
+      - name: Probe python-level scanner
+        run: |
+          python - <<'PY'
+          from src.scanner.ping_scanner import PingScanner
+          from src.utils.network import build_ping_command, which_tool
+          print('which ping:', which_tool('ping', '/sbin/ping', '/usr/sbin/ping', '/bin/ping', '/usr/bin/ping'))
+          print('cmd 127.0.0.2:', build_ping_command('127.0.0.2', 1.0))
+          s = PingScanner(max_workers=4, timeout=1.0)
+          for ip in ('127.0.0.1', '127.0.0.2'):
+              print(ip, '->', s.ping(ip))
+          import subprocess, sys
+          r = subprocess.run(build_ping_command('127.0.0.2', 1.0), capture_output=True, text=True)
+          print('rc:', r.returncode)
+          print('stdout:', r.stdout[:500])
+          print('stderr:', r.stderr[:500])
+          PY
