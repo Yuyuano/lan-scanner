@@ -10,8 +10,16 @@ permissions:
 
 jobs:
   diag:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-latest
+            arch: arm64
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
