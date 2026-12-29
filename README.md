@@ -345,6 +345,31 @@ guarantees:
 
 See section 5 of [docs/architecture.md](docs/architecture.md).
 
+### ⚠️ Known platform difference: loopback scanning on macOS
+
+**`127.0.0.0/8` behaves differently on macOS.** Its `lo0` interface answers only
+`127.0.0.1`; any other address in the range (e.g. `127.0.0.2`) returns
+**100% packet loss**. Linux and Windows answer the whole `127.0.0.0/8` range.
+
+Verified on a `macos-15` GitHub runner:
+
+```
+/sbin/ping -n -c 1 -W 1000 127.0.0.1   # 1 packets received, 0.0% packet loss  (rc=0)
+/sbin/ping -n -c 1 -W 1000 127.0.0.2   # 1 packets transmitted, 0 packets received, 100.0% packet loss  (rc=2)
+```
+
+Consequences worth knowing:
+
+- This is a **platform behaviour, not a bug** in LAN Scanner — no privileges are
+  involved (`/sbin/ping` is not setuid on macOS, yet `127.0.0.1` still works).
+- The shipped `config/config.yaml` excludes `127.0.0.1` by default
+  (`network.exclude_ips`). So scanning `127.0.0.0/30` on macOS legitimately finds
+  **0 devices** — `127.0.0.1` is excluded and `127.0.0.2` is unreachable.
+- To smoke-test on macOS, use `--network 127.0.0.1/32` together with a config
+  whose `network.exclude_ips` is empty. The CLI contract tests in
+  `tests/test_history_alert.py` do exactly this.
+- Real LAN scanning (e.g. `192.168.1.0/24`) is unaffected.
+
 ### 🧬 Updating the MAC vendor database (OUI)
 
 The built-in OUI table may lag behind the IEEE registry; override it with the official data:
@@ -738,6 +763,31 @@ Textual 使用终端交替屏幕缓冲区，任何直接写 `sys.stdout` 的日�
 - `python -m src.main` 的控制台日志行为保持不变。
 
 细节见 [docs/architecture.md](docs/architecture.md) 第 5 节。
+
+### ⚠️ 已知平台差异：macOS 上的回环网段扫描
+
+**`127.0.0.0/8` 在 macOS 上的行为与其他平台不同。** macOS 的 `lo0` 只应答
+`127.0.0.1`，该网段内其他地址（例如 `127.0.0.2`）一律返回
+**100% packet loss**；Linux 与 Windows 则应答整个 `127.0.0.0/8`。
+
+已在 `macos-15` GitHub runner 上实测确认：
+
+```
+/sbin/ping -n -c 1 -W 1000 127.0.0.1   # 1 packets received, 0.0% packet loss  (rc=0)
+/sbin/ping -n -c 1 -W 1000 127.0.0.2   # 1 packets transmitted, 0 packets received, 100.0% packet loss  (rc=2)
+```
+
+由此带来几点需要注意的事：
+
+- 这是**平台行为，不是 LAN Scanner 的缺陷**，也与权限无关（macOS 的 `/sbin/ping`
+  并没有 setuid，`127.0.0.1` 依然可用）。
+- 仓库自带的 `config/config.yaml` 默认把 `127.0.0.1` 列入
+  `network.exclude_ips`。因此在 macOS 上扫描 `127.0.0.0/30` 得到
+  **0 台设备**是正确结果——`127.0.0.1` 被排除，`127.0.0.2` 不可达。
+- 在 macOS 上做冒烟测试请用 `--network 127.0.0.1/32`，并配一份
+  `network.exclude_ips` 为空的配置。`tests/test_history_alert.py` 的 CLI 契约
+  用例就是这么做的。
+- 真实局域网扫描（如 `192.168.1.0/24`）不受影响。
 
 ### 🧬 更新 MAC 厂商库
 

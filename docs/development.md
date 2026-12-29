@@ -105,6 +105,7 @@ def test_english_value():
 | `--lang en` 不生效 | 环境变量优先；确认参数位于 `python -m src.main` 之后；TUI 不解析 `--lang`，用环境变量或配置项切换 |
 | 数据值仍是中文（设备类型 / 厂商） | 这是有意设计：数据层保持稳定中文值，展示与导出经 `localize_value()` 转换；若某值未翻译，在 `src/utils/i18n.py` 的 `_VALUE_TRANSLATIONS` 中补充映射 |
 | 测试断言中英混杂 | 用例未固定语言；参考 3.2 使用 `set_language()` / `reset_language()`，或依赖 `conftest.py` 的 zh 默认值 |
+| macOS 上扫 `127.0.0.0/30` 得到 0 台设备 | 平台差异，非缺陷：macOS 的 `lo0` 只应答 `127.0.0.1`，`127.0.0.2` 100% 丢包；而默认配置又排除了 `127.0.0.1`。冒烟测试改用 `--network 127.0.0.1/32` + 空 `network.exclude_ips` 配置 |
 
 ## 4. 测试
 

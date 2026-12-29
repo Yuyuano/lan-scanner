@@ -293,24 +293,41 @@ class TestCliContract:
             encoding='utf-8', errors='replace', timeout=timeout,
         )
 
+    # 本机回环网段：只用 127.0.0.1/32，并显式清空 network.exclude_ips。
+    #
+    # 不能沿用 127.0.0.0/30：该网段的主机是 127.0.0.1 与 127.0.0.2，而默认配置
+    # 排除了 127.0.0.1，只剩 127.0.0.2。macOS 的 lo0 只应答 127.0.0.1，对
+    # 127.0.0.2 返回 100% packet loss（已在 macos-15 runner 实测确认），
+    # 于是 macOS 上扫出 0 台设备、CLI 契约用例误报失败。这是平台差异，不是缺陷。
+    _LOOPBACK_ARGS = ('--network', '127.0.0.1/32')
+
+    @staticmethod
+    def _loopback_config(tmp_path):
+        """写一份只清空 exclude_ips 的临时配置，保证回环地址真的会被探测"""
+        path = tmp_path / 'config.yaml'
+        path.write_text('network:\n  exclude_ips: []\n', encoding='utf-8')
+        return str(path)
+
     def test_version_flag(self):
         result = self._run('--version', timeout=60)
         assert result.returncode == 0
         assert 'LAN Scanner' in result.stdout
 
-    def test_json_stdout_is_pure_json(self):
+    def test_json_stdout_is_pure_json(self, tmp_path):
         """stdout 必须能被 json.loads 直接解析（日志走 stderr）"""
         result = self._run(
-            '--network', '127.0.0.0/30', '--no-ports', '--json', '--no-history',
+            *self._LOOPBACK_ARGS, '--no-ports', '--json', '--no-history',
+            '--config', self._loopback_config(tmp_path),
         )
         payload = json.loads(result.stdout)
         assert 'devices' in payload
         assert 'total_devices' in payload
         assert payload['total_devices'] == len(payload['devices'])
 
-    def test_ndjson_one_object_per_line(self):
+    def test_ndjson_one_object_per_line(self, tmp_path):
         result = self._run(
-            '--network', '127.0.0.0/30', '--no-ports', '--ndjson', '--no-history',
+            *self._LOOPBACK_ARGS, '--no-ports', '--ndjson', '--no-history',
+            '--config', self._loopback_config(tmp_path),
         )
         lines = [line for line in result.stdout.splitlines() if line.strip()]
         assert lines, '应至少输出一台设备'

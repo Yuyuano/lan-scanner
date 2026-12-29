@@ -36,6 +36,26 @@
 - `README.md`（中英双语）、`docs/development.md`、`AGENTS.md`、`src/database/Agent.md`、
   `src/scanner/Agent.md`、`src/utils/logger.py` 注释同步订正。
 
+### 修复：macOS 上的 CLI 契约测试误报
+
+`tests/test_history_alert.py` 的 `test_ndjson_one_object_per_line` 与
+`test_json_stdout_is_pure_json` 此前用 `127.0.0.0/30` 做冒烟网段，在 macOS 上
+必定失败（v1.3.0 起 CI 一直红）。
+
+根因是**平台差异，不是产品缺陷**，已在 `macos-15` runner 上实测确认：
+
+- macOS 的 `/sbin/ping` **没有 setuid**，但 `ping 127.0.0.1` 正常返回（rc=0），
+  因此与权限无关；
+- macOS 的 `lo0` **只应答 `127.0.0.1`**，`127.0.0.2` 返回
+  `100.0% packet loss`（rc=2）；Linux / Windows 应答整个 `127.0.0.0/8`；
+- `127.0.0.0/30` 的主机是 `127.0.0.1` 与 `127.0.0.2`，而默认配置把
+  `127.0.0.1` 列入 `network.exclude_ips`，于是 macOS 上只剩不可达的
+  `127.0.0.2` → 扫出 0 台设备 → 断言失败。
+
+修复：两个用例改用 `127.0.0.1/32`，并传入一份 `network.exclude_ips` 为空的
+临时配置，使冒烟结果与平台无关。README（中英双语）与
+`docs/development.md` 排障表已记录该平台差异。
+
 ### 工作区清理
 
 - 删除 `build/`（43M）、`dist/`（140M，含 v1.1.1 旧产物）、各处 `__pycache__`、
